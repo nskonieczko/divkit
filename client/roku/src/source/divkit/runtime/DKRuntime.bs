@@ -1,0 +1,695 @@
+function DKR_CreateCard(data as object, host = invalid as dynamic) as object
+    c = {
+        host: host, errors: [], scopes: DK_Dict(), ids: DK_Dict(), states: DK_Dict(),
+        timers: DK_Dict(), animators: DK_Dict(), running: DK_Dict(), clock: 0,
+        store: { values: DK_Dict(), get: DKR_StoreGet },
+        revision: 0, checking: false, loading: true, actionDepth: 0,
+        resolve: DKR_CardResolve, handleAction: DKR_CardAction, handleActions: DKR_CardActions,
+        getVariable: DKR_CardGetVariable, setVariable: DKR_CardSetVariable,
+        getErrors: function() as object
+            return m.errors
+        end function,
+        advance: DKR_CardAdvance, applyPatch: DKR_CardPatch, destroy: DKR_CardDestroy
+    }
+    if DK_IsDict(host) and DK_IsDict(host.store) then c.store = host.store
+    if not DK_IsDict(data.card) then throw DKE_Error("Missing card")
+    c.templates = DKR_Copy(data.templates)
+    c.json = DKR_ResolveCardTemplates(data.card, data.templates)
+    if not DK_IsArray(c.json.states) or c.json.states.Count() = 0 then throw DKE_Error("Missing card states")
+    c.activeState = DK_JsonStringify(c.json.states[0].state_id)
+    parent = invalid
+    if DK_IsDict(host) and DK_IsDict(host.globals)
+        c.globals = host.globals
+        parent = c.globals
+        c.globals.nextCard++
+        c.globalSubscription = c.globals.nextCard.ToStr()
+        c.globals.cards[c.globalSubscription] = c
+    end if
+    c.root = DKR_NewScope(c, c.json, parent, "")
+    DKR_BuildActive(c)
+    c.loading = false
+    DKR_CheckTriggers(c, true)
+    return c
+end function
+
+sub DKR_CardDestroy()
+    if m.globals <> invalid
+        m.globals.cards.Delete(m.globalSubscription)
+        m.globals = invalid
+    end if
+    for each path in m.scopes.Keys()
+        scope = m.scopes[path]
+        scope.card = invalid
+        scope.parent = invalid
+    end for
+    m.scopes.Clear()
+    m.ids.Clear()
+    m.timers.Clear()
+    m.animators.Clear()
+    m.running.Clear()
+    m.root = invalid
+    m.tree = invalid
+    m.host = invalid
+end sub
+
+function DKR_Array(v as dynamic) as object
+    if DK_IsArray(v) then return v
+    return []
+end function
+
+function DKR_Copy(v as dynamic) as dynamic
+    if DK_IsDict(v)
+        out = DK_Dict()
+        for each k in v
+            out[k] = DKR_Copy(v[k])
+        end for
+        return out
+    else if DK_IsArray(v)
+        out = []
+        for each it in v
+            out.Push(DKR_Copy(it))
+        end for
+        return out
+    end if
+    return v
+end function
+
+sub DKR_Error(c as object, message as string)
+    c.errors.Push(message)
+    if DK_IsDict(c.host) and c.host.onError <> invalid then c.host.onError(message)
+end sub
+
+function DKR_NewScope(c as object, json as object, parent as dynamic, path as string) as object
+    s = {
+        card: c, json: json, parent: parent, path: path, vars: DK_Dict(), definitions: DK_Dict(),
+        signature: DKR_ScopeSignature(json),
+        evaluating: DK_Dict(), propertyCache: DK_Dict(), triggers: [], customFunctions: DK_Dict(), store: c.store, active: true,
+        getVariable: DKR_ScopeGet
+    }
+    if parent <> invalid and parent.customFunctions <> invalid
+        s.customFunctions.Append(parent.customFunctions)
+    end if
+    for each fn in DKR_Array(json.functions)
+        if not DK_IsString(fn.name) or not DK_IsString(fn.body) or not DK_IsString(fn.return_type)
+            DKR_Error(c, "Incorrect function name, body or return_type")
+        else
+            list = s.customFunctions[fn.name]
+            if list = invalid then list = []
+            args = []
+            names = []
+            for each arg in DKR_Array(fn.arguments)
+                args.Push({ type: arg.type, name: arg.name })
+                names.Push(arg.name)
+            end for
+            list.Push({ args: args, argNames: names, returnType: fn.return_type, body: fn.body })
+            s.customFunctions[fn.name] = list
+        end if
+    end for
+    c.scopes[path] = s
+    for each v in DKR_Array(json.variables)
+        if DK_IsString(v.name)
+            if s.definitions.DoesExist(v.name)
+                DKR_Error(c, "Duplicate variable")
+            else
+                initial = v.value
+                valueType = v.type
+                if v.type = "property"
+                    initial = v.get
+                    valueType = v.value_type
+                end if
+                initial = DKR_Evaluate(c, initial, s)
+                typed = invalid
+                if initial <> invalid
+                    typed = DKR_Convert(valueType, initial, false)
+                    if typed.t = "error"
+                        DKR_Error(c, typed.v)
+                        typed = invalid
+                    end if
+                end if
+                s.definitions[v.name] = v
+                if v.type = "property"
+                    s.propertyCache[v.name] = { typed: typed, revision: c.revision }
+                else
+                    s.vars[v.name] = typed
+                end if
+            end if
+        else
+            DKR_Error(c, "Missing variable name")
+        end if
+    end for
+    for each t in DKR_Array(json.variable_triggers)
+        s.triggers.Push({ definition: t, last: false, signature: "" })
+    end for
+    for each t in DKR_Array(json.timers)
+        if DK_IsString(t.id) then c.timers[t.id] = { definition: t, scope: s, state: "stopped", elapsed: 0, tick: 0 }
+    end for
+    for each a in DKR_Array(json.animators)
+        if DK_IsString(a.id) then c.animators[a.id] = { definition: a, scope: s }
+    end for
+    for each axis in ["width", "height"]
+        size = DKR_EvaluateObject(c, json[axis], s)
+        if DK_IsDict(size) and DK_IsDict(size.min_size) and DK_IsDict(size.max_size)
+            if DK_IsNumberType(size.min_size.value) and DK_IsNumberType(size.max_size.value)
+                if size.min_size.value > size.max_size.value then DKR_Error(c, "Element has incorrect " + axis + " constraints (min size is bigger than max size).")
+            end if
+        end if
+    end for
+    return s
+end function
+
+function DKR_ScopeGet(name as string) as dynamic
+    if m.vars.DoesExist(name) then return m.vars[name]
+    d = m.definitions[name]
+    if d <> invalid
+        if m.evaluating.DoesExist(name)
+            if m.parent <> invalid then return m.parent.getVariable(name)
+            return invalid
+        end if
+        if d.type = "property"
+            cached = m.propertyCache[name]
+            if cached <> invalid and cached.revision = m.card.revision then return cached.typed
+        end if
+        m.evaluating[name] = true
+        if d.type = "property"
+            v = DKR_Evaluate(m.card, d.get, m)
+            valueType = d.value_type
+        else
+            v = DKR_Evaluate(m.card, d.value, m)
+            valueType = d.type
+        end if
+        result = DKR_Convert(valueType, v, false)
+        m.evaluating.Delete(name)
+        if v = invalid
+            if d.type <> "property"
+                m.vars[name] = invalid
+            else
+                m.propertyCache[name] = { typed: invalid, revision: m.card.revision }
+            end if
+            return invalid
+        end if
+        if result.t = "error"
+            DKR_Error(m.card, result.v)
+            return invalid
+        end if
+        if d.type <> "property"
+            m.vars[name] = result
+        else
+            m.propertyCache[name] = { typed: result, revision: m.card.revision }
+        end if
+        return result
+    end if
+    if m.parent <> invalid then return m.parent.getVariable(name)
+    return invalid
+end function
+
+function DKR_Convert(t as dynamic, value as dynamic, fromUrl as boolean) as object
+    if not DK_IsString(t) then return { t: "error", v: "Unsupported variable type" }
+    if fromUrl and DK_IsString(value)
+        if t = "array" or t = "dict"
+            try
+                value = DK_JsonParse(value)
+            catch e
+                return { t: "error", v: "Incorrect " + t + " value" }
+            end try
+        else if t = "boolean"
+            if value = "true" or value = "1"
+                value = true
+            else if value = "false" or value = "0"
+                value = false
+            end if
+        else if t = "integer" or t = "number"
+            if value.Trim() = ""
+                value = 0
+            else
+                r = CreateObject("roRegex", "^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$", "")
+                if r.IsMatch(value)
+                    if t = "number" then value = DKE_JsStringToNumber(value)
+                end if
+                if t = "integer" then value = DKE_JsStringToLong(value)
+            end if
+        end if
+    end if
+    if t = "boolean"
+        if DK_IsNumberType(value)
+            if value = 0 or value = 1 then return DKE_Bool(value = 1)
+        end if
+    end if
+    result = DKE_TypedFromJson(t, value)
+    if result.t = "error" then return { t: "error", v: "Incorrect variable value" }
+    return result
+end function
+
+function DKR_Scope(c as object, path as string) as object
+    s = c.scopes[path]
+    if s = invalid then return c.root
+    return s
+end function
+
+function DKR_CardGetVariable(name as string, path = "" as string) as dynamic
+    return DKR_Scope(m, path).getVariable(name)
+end function
+
+function DKR_FindVariable(s as object, name as string) as dynamic
+    while s <> invalid
+        if s.definitions.DoesExist(name) then return s
+        s = s.parent
+    end while
+    return invalid
+end function
+
+sub DKR_CardSetVariable(name as string, value as dynamic, path = "" as string)
+    DKR_Set(m, DKR_Scope(m, path), name, value, invalid, false)
+end sub
+
+function DKR_LayoutFeedback(c as object, path as string, provider as object, width as double, height as double, scale as double) as boolean
+    before = c.revision
+    if scale <= 0 then throw DKE_Error("Layout scale must be positive")
+    scope = DKR_Scope(c, path)
+    for each axis in ["width", "height"]
+        name = provider[axis + "_variable_name"]
+        if DK_IsString(name)
+            target = DKR_FindVariable(scope, name)
+            if target = invalid
+                DKR_Error(c, "Missing layout variable: " + name)
+            else if target.definitions[name].type <> "integer"
+                DKR_Error(c, "Layout variable must have integer type: " + name)
+            else
+                pixels = width
+                if axis = "height" then pixels = height
+                DKR_Set(c, scope, name, DK_ToLong(Int(pixels / scale + 0.5#)), "integer", false)
+            end if
+        end if
+    end for
+    return c.revision <> before
+end function
+
+sub DKR_Set(c as object, scope as object, name as dynamic, value as dynamic, explicitType as dynamic, fromUrl as boolean)
+    if not DK_IsString(name)
+        DKR_Error(c, "Incorrect set_variable action")
+        return
+    end if
+    s = DKR_FindVariable(scope, name)
+    if s = invalid
+        DKR_Error(c, "Cannot find variable")
+        return
+    end if
+    d = s.definitions[name]
+    t = d.type
+    if t = "property"
+        if not DK_IsArray(d.set)
+            DKR_Error(c, "Cannot set property. No setters provided.")
+            return
+        end if
+        local = { card: c, parent: s, vars: DK_Dict(), definitions: DK_Dict(), getVariable: DKR_ScopeGet, customFunctions: s.customFunctions, store: c.store, active: s.active }
+        newName = "new_value"
+        if DK_IsString(d.new_value_variable_name) then newName = d.new_value_variable_name
+        local.vars[newName] = DKR_Convert(d.value_type, value, fromUrl)
+        DKR_Actions(c, d.set, local)
+        return
+    end if
+    if explicitType <> invalid and explicitType <> t
+        DKR_Error(c, "Trying to set value with invalid type")
+        return
+    end if
+    result = DKR_Convert(t, value, fromUrl)
+    if result.t = "error"
+        DKR_Error(c, result.v)
+        return
+    end if
+    old = s.vars[name]
+    if old <> invalid
+        if DK_JsonStringify(old) = DK_JsonStringify(result) then return
+    end if
+    s.vars[name] = result
+    if s.isGlobalController = true
+        DKR_GlobalNotify(s, name)
+        return
+    end if
+    c.revision++
+    if not c.loading
+        DKR_CheckTriggers(c, false)
+        if DK_IsDict(c.host) and c.host.invalidate <> invalid then c.host.invalidate()
+    end if
+end sub
+
+function DKR_Evaluate(c as object, value as dynamic, scope as object) as dynamic
+    if DK_IsString(value) and DKE_HasExpression(value)
+        result = DKE_EvalString(value, scope)
+        if result.result.t = "error"
+            DKR_Error(c, result.result.v)
+            return invalid
+        end if
+        for each warning in result.warnings
+            DKR_Error(c, warning)
+        end for
+        return DKE_TypedToJson(result.result)
+    end if
+    return value
+end function
+
+function DKR_EvaluateObject(c as object, value as dynamic, scope as object, deferActions = false as boolean) as dynamic
+    if DK_IsDict(value)
+        out = DK_Dict()
+        for each k in value
+            if deferActions and (k = "actions" or Right(k, 8) = "_actions")
+                out[k] = value[k]
+            else
+                out[k] = DKR_EvaluateObject(c, value[k], scope, deferActions)
+            end if
+        end for
+        return out
+    else if DK_IsArray(value)
+        out = []
+        for each it in value
+            out.Push(DKR_EvaluateObject(c, it, scope, deferActions))
+        end for
+        return out
+    end if
+    return DKR_Evaluate(c, value, scope)
+end function
+
+sub DKR_BuildActive(c as object)
+    c.ids = DK_Dict()
+    for each key in c.scopes.Keys()
+        c.scopes[key].wasActive = c.scopes[key].active
+        c.scopes[key].active = false
+    end for
+    c.root.active = true
+    for each state in c.json.states
+        if DK_JsonStringify(state.state_id) = c.activeState
+            c.tree = DKR_BuildDiv(c, state.div, c.root, DKR_IdString(state.state_id))
+            return
+        end if
+    end for
+    DKR_Error(c, "Cannot find state")
+end sub
+
+function DKR_IdString(id as dynamic) as string
+    if DK_IsString(id) then return id
+    return DK_JsonStringify(id)
+end function
+
+function DKR_ScopeSignature(div as object) as string
+    return DK_JsonStringify({
+        type: div.type, id: div.id, variables: div.variables, functions: div.functions,
+        triggers: div.variable_triggers, timers: div.timers, animators: div.animators
+    })
+end function
+
+function DKR_BuildDiv(c as object, div as dynamic, parent as object, path as string) as dynamic
+    if not DK_IsDict(div) then return invalid
+    s = c.scopes[path]
+    if s <> invalid and s.signature <> DKR_ScopeSignature(div)
+        DKR_DropScopes(c, path)
+        s = invalid
+    end if
+    if s = invalid then s = DKR_NewScope(c, div, parent, path)
+    s.json = div
+    s.parent = parent
+    if s.wasActive = false
+        for each trigger in s.triggers
+            trigger.last = false
+            trigger.signature = ""
+        end for
+    end if
+    if DK_IsString(div.id)
+        resolvedId = DKR_Evaluate(c, div.id, s)
+        list = c.ids[resolvedId]
+        if list = invalid then list = []
+        list.Push(s)
+        c.ids[resolvedId] = list
+    end if
+    out = DKR_TemplatesShallowCopy(div)
+    out["__path"] = path
+    out["__type"] = div.type
+    if parent.DoesExist("active") then s.active = parent.active
+    if DK_IsArray(div.items)
+        out.items = []
+        i = 0
+        for each item in div.items
+            p = path + "/items/" + i.ToStr()
+            if div.type = "tabs"
+                wrapper = DKR_TemplatesShallowCopy(item)
+                wrapper.div = DKR_BuildDiv(c, item.div, s, p)
+                activeTab = c.states[path + "/tab"]
+                if activeTab = invalid then activeTab = DKR_Evaluate(c, div.selected_tab, s)
+                if activeTab = invalid then activeTab = 0
+                DKR_SetScopeActive(c, p, s.active and i = activeTab)
+                out.items.Push(wrapper)
+            else
+                out.items.Push(DKR_BuildDiv(c, item, s, p))
+            end if
+            i++
+        end for
+    end if
+    if DK_IsDict(div.item_builder)
+        builder = div.item_builder
+        data = DKR_Evaluate(c, builder.data, s)
+        items = []
+        index = 0
+        if DK_IsArray(data)
+            for each datum in data
+                local = { card: c, parent: s, vars: DK_Dict(), definitions: DK_Dict(), getVariable: DKR_ScopeGet, customFunctions: s.customFunctions, store: c.store, active: s.active }
+                dataName = "it"
+                if DK_IsString(builder.data_element_name) then dataName = builder.data_element_name
+                indexName = "index"
+                if DK_IsString(builder.data_element_index_name) then indexName = builder.data_element_index_name
+                dataType = "dict"
+                if DK_IsArray(datum)
+                    dataType = "array"
+                else if DK_IsString(datum)
+                    dataType = "string"
+                else if DK_IsBool(datum)
+                    dataType = "boolean"
+                else if DK_IsNumberType(datum)
+                    dataType = "number"
+                end if
+                local.vars[dataName] = DKE_Val(dataType, datum)
+                local.vars[indexName] = DKE_Int(index)
+                for each prototype in DKR_Array(builder.prototypes)
+                    selector = true
+                    if prototype.selector <> invalid then selector = DKR_Evaluate(c, prototype.selector, local)
+                    if DKR_Truthy(selector)
+                        prototypeDiv = DKR_TemplatesShallowCopy(prototype.div)
+                        if prototype.id <> invalid then prototypeDiv.id = DKR_Evaluate(c, prototype.id, local)
+                        itemId = index.ToStr()
+                        if DK_IsString(prototypeDiv.id) then itemId = prototypeDiv.id.EncodeUriComponent()
+                        itemPath = path + "/builder/" + itemId
+                        builderKey = DK_JsonStringify(datum)
+                        previous = c.scopes[itemPath]
+                        if previous <> invalid and previous.builderKey <> builderKey then DKR_DropScopes(c, itemPath)
+                        items.Push(DKR_BuildDiv(c, prototypeDiv, local, itemPath))
+                        c.scopes[itemPath].builderKey = builderKey
+                        exit for
+                    end if
+                end for
+                index++
+            end for
+        end if
+        out.items = items
+    end if
+    if div.type = "state"
+        active = c.states[path]
+        if active = invalid then active = DKR_Evaluate(c, div.default_state_id, s)
+        states = DKR_Array(div.states)
+        if active = invalid and states.Count() > 0 then active = states[0].state_id
+        out["__active_state_id"] = active
+        for each state in states
+            if state.state_id = active
+                out["__active_div"] = DKR_BuildDiv(c, state.div, s, path + "/" + DKR_IdString(state.state_id))
+            end if
+        end for
+    end if
+    return out
+end function
+
+sub DKR_DropScopes(c as object, prefix as string)
+    for each path in c.scopes.Keys()
+        if path = prefix or Left(path, Len(prefix) + 1) = prefix + "/"
+            scope = c.scopes[path]
+            scope.card = invalid
+            scope.parent = invalid
+            c.scopes.Delete(path)
+        end if
+    end for
+    for each id in c.timers.Keys()
+        if c.timers[id].scope.card = invalid then c.timers.Delete(id)
+    end for
+    for each id in c.running.Keys()
+        if c.running[id].scope.card = invalid then c.running.Delete(id)
+    end for
+    for each id in c.animators.Keys()
+        if c.animators[id].scope.card = invalid then c.animators.Delete(id)
+    end for
+    for each path in c.states.Keys()
+        if path = prefix or Left(path, Len(prefix) + 1) = prefix + "/" then c.states.Delete(path)
+    end for
+end sub
+
+function DKR_CardResolve() as dynamic
+    DKR_BuildActive(m)
+    DKR_CheckTriggers(m, false)
+    return DKR_ResolveDiv(m, m.tree, m.root)
+end function
+
+function DKR_ResolveDiv(c as object, div as dynamic, parent as object) as dynamic
+    if not DK_IsDict(div) then return div
+    s = c.scopes[div["__path"]]
+    if s = invalid then s = parent
+    out = DK_Dict()
+    for each k in div
+        if k = "items"
+            items = []
+            for each it in DKR_Array(div.items)
+                if div.type = "tabs"
+                    wrapper = DKR_TemplatesShallowCopy(it)
+                    wrapper.div = DKR_ResolveDiv(c, it.div, s)
+                    items.Push(wrapper)
+                else
+                    items.Push(DKR_ResolveDiv(c, it, s))
+                end if
+            end for
+            out[k] = items
+        else if k = "__active_div"
+            out[k] = DKR_ResolveDiv(c, div[k], s)
+        else if k = "focus" and DK_IsDict(div[k])
+            out[k] = DK_Dict()
+            for each key in div[k]
+                if key = "on_focus" or key = "on_blur"
+                    out[k][key] = div[k][key]
+                else
+                    out[k][key] = DKR_EvaluateObject(c, div[k][key], s)
+                end if
+            end for
+        else if k = "tooltips"
+            out[k] = []
+            for each tooltip in DKR_Array(div[k])
+                spec = DKR_TemplatesShallowCopy(tooltip)
+                for each key in tooltip
+                    if key <> "div" and Right(key, 8) <> "_actions" then spec[key] = DKR_EvaluateObject(c, tooltip[key], s)
+                end for
+                out[k].Push(spec)
+            end for
+        else if k = "extensions"
+            out[k] = []
+            for each extension in DKR_Array(div[k])
+                resolvedExtension = DKR_TemplatesShallowCopy(extension)
+                if extension.is_enabled <> invalid then resolvedExtension.is_enabled = DKR_Evaluate(c, extension.is_enabled, s)
+                out[k].Push(resolvedExtension)
+            end for
+        else if k = "variables" or k = "functions" or k = "variable_triggers" or k = "states" or k = "item_builder"
+            ' Declarations and inactive states must not be evaluated as display properties.
+        else if k = "actions" or k = "action" or k = "animators" or k = "timers" or Right(k, 8) = "_actions"
+            out[k] = div[k]
+        else
+            out[k] = DKR_EvaluateObject(c, div[k], s)
+        end if
+    end for
+    return out
+end function
+
+function DKR_Truthy(value as dynamic) as boolean
+    if DK_IsBool(value) then return value
+    if DK_IsNumberType(value) then return value <> 0
+    return false
+end function
+
+sub DKR_CheckTriggers(c as object, initial as boolean)
+    if c.checking then return
+    c.checking = true
+    iterations = 0
+    repeatPass = true
+    while repeatPass and iterations < 100
+        before = c.revision
+        paths = c.scopes.Keys()
+        for each path in paths
+            s = c.scopes[path]
+            if s.active
+              for each trigger in s.triggers
+                d = trigger.definition
+                evaluated = DKR_TriggerEvaluation(c, s, d.condition)
+                enabled = evaluated.enabled
+                signature = evaluated.signature
+                fire = enabled and not trigger.last
+                if d.mode = "on_variable" then fire = enabled and signature <> trigger.signature
+                trigger.last = enabled
+                trigger.signature = signature
+                if fire then DKR_Actions(c, d.actions, s)
+              end for
+            end if
+        end for
+        repeatPass = c.revision <> before
+        initial = false
+        iterations++
+    end while
+    if iterations >= 100 then DKR_Error(c, "Variable trigger cycle")
+    c.checking = false
+end sub
+
+sub DKR_SetScopeActive(c as object, path as string, active as boolean)
+    for each key in c.scopes.Keys()
+        if key = path or Left(key, Len(path) + 1) = path + "/" then c.scopes[key].active = active
+    end for
+end sub
+
+function DKR_TriggerEvaluation(c as object, s as object, condition as dynamic) as object
+    tracked = {
+        base: s, dependencies: DK_Dict(), customFunctions: s.customFunctions, store: s.store,
+        getVariable: function(name as string) as dynamic
+            value = m.base.getVariable(name)
+            m.dependencies[name] = value
+            return value
+        end function
+    }
+    enabled = DKR_Truthy(DKR_Evaluate(c, condition, tracked))
+    return { enabled: enabled, signature: DK_JsonStringify(tracked.dependencies) }
+end function
+
+function DKR_StoreGet(name as string, t as string, scope as dynamic) as dynamic
+    if scope = invalid then scope = "global"
+    entry = m.values[scope + "/" + name]
+    if entry = invalid then return invalid
+    if entry.type <> t then return invalid
+    return entry.value
+end function
+
+function DKR_CreatePersistentStore(cardId as string, backend = invalid as dynamic) as object
+    if backend = invalid then backend = CreateObject("roRegistrySection", "DivKit")
+    if backend = invalid then throw DKE_Error("Roku registry is unavailable")
+    return {
+        backend: backend, cardId: cardId, values: DK_Dict(),
+        get: DKR_PersistentGet, set: DKR_PersistentSet, key: DKR_StorageKey,
+        now: function() as double
+            date = CreateObject("roDateTime")
+            return DK_ToDouble(date.AsSeconds()) * 1000# + date.GetMilliseconds()
+        end function
+    }
+end function
+
+function DKR_StorageKey(name as string, scope as dynamic) as string
+    if scope = invalid then scope = "global"
+    if scope = "global" then return DK_JsonStringify(["global", name])
+    if scope = "card" then return DK_JsonStringify(["card", m.cardId, name])
+    throw DKE_Error("Incorrect scope value")
+end function
+
+function DKR_PersistentGet(name as string, valueType as string, scope as dynamic) as dynamic
+    key = m.key(name, scope)
+    if not m.backend.Exists(key) then return invalid
+    entry = DK_JsonParse(m.backend.Read(key))
+    if not DK_IsDict(entry) or not DK_IsNumberType(entry.expires) then throw DKE_Error("Corrupt stored value: " + name)
+    if entry.expires <= m.now()
+        if not m.backend.Delete(key) then throw DKE_Error("Cannot delete expired stored value: " + name)
+        if not m.backend.Flush() then throw DKE_Error("Cannot persist expired stored value deletion: " + name)
+        return invalid
+    end if
+    if entry.type <> valueType then return invalid
+    return entry.value
+end function
+
+sub DKR_PersistentSet(name as string, valueType as string, value as dynamic, lifetime as double, scope as dynamic)
+    key = m.key(name, scope)
+    entry = { type: valueType, value: value, expires: m.now() + lifetime * 1000# }
+    if not m.backend.Write(key, DK_JsonStringify(entry)) then throw DKE_Error("Cannot write stored value: " + name)
+    if not m.backend.Flush() then throw DKE_Error("Cannot persist stored value: " + name)
+end sub

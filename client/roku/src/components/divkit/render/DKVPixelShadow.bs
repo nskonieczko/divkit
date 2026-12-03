@@ -1,0 +1,170 @@
+' CSS box-shadow blur and DivKit/iOS BlockShadow both map blur to sigma=blur/2.
+' Native backends choose their own finite Gaussian approximations. Here the
+' normalized discrete Gaussian is truncated at ceil(4*sigma), with no resizing,
+' box-blur approximation or device-specific promise of identical pixel bytes.
+sub DKVP_PrepareShadow(p as object, job as object)
+    blur# = DKVP_DefaultNumber(job, "blur", 2)
+    if blur# < 0 then throw "visual_invalid_blur"
+    p.sigma = blur# / 2#
+    if p.sigma > p.limits.maxKernelRadius / 4# then throw "visual_kernel_limit"
+    p.support = DKVP_Ceil(4# * p.sigma)
+    if p.support > p.limits.maxKernelRadius then throw "visual_kernel_limit"
+    p.shiftX = DKVP_DefaultNumber(job, "offsetX", 0)
+    p.shiftY = DKVP_DefaultNumber(job, "offsetY", 1)
+    if Abs(p.shiftX) + p.width + p.support > 2147480000# or Abs(p.shiftY) + p.height + p.support > 2147480000# then throw "visual_invalid_offset"
+    p.alpha = DKVP_DefaultNumber(job, "alpha", 0.19#)
+    if p.alpha < 0 or p.alpha > 1 then throw "visual_invalid_alpha"
+    color = job.color
+    if color = invalid then color = "#000000"
+    p.color = DKVP_Color(color)
+    p.offsetX = Int(p.shiftX) - p.support
+    p.offsetY = Int(p.shiftY) - p.support
+    p.rasterWidth = DKVP_Ceil(p.shiftX + p.width) + p.support - p.offsetX
+    p.rasterHeight = DKVP_Ceil(p.shiftY + p.height) + p.support - p.offsetY
+    p.mask = job.mask
+    p.sourcePixels = job.pixels
+    if job.sourceUri <> invalid then throw "visual_unsupported_source_uri"
+    if p.mask <> invalid and p.sourcePixels <> invalid then throw "visual_ambiguous_mask"
+    p.sourceWidth = DKVP_Ceil(p.width)
+    p.sourceHeight = DKVP_Ceil(p.height)
+    if p.mask <> invalid then DKVP_CheckMask(p.mask, p.sourceWidth * p.sourceHeight)
+    if p.sourcePixels <> invalid then DKVP_CheckMask(p.sourcePixels, p.sourceWidth * p.sourceHeight * 4)
+end sub
+
+sub DKVP_CheckMask(mask as dynamic, count as integer)
+    if type(mask) <> "roByteArray" then throw "visual_invalid_mask"
+    if mask.Count() <> count then throw "visual_invalid_mask"
+end sub
+
+function DKVP_Gaussian(sigma as double) as object
+    if sigma < 0 then throw "visual_invalid_blur"
+    if sigma = 0 then return [1#]
+    radius = DKVP_Ceil(4# * sigma)
+    weights = []
+    total# = 0#
+    for i = -radius to radius
+        value# = Exp(-(CDbl(i) * i) / (2# * sigma * sigma))
+        weights.Push(value#)
+        total# = total# + value#
+    end for
+    for i = 0 to weights.Count() - 1
+        weights[i] = weights[i] / total#
+    end for
+    return weights
+end function
+
+function DKVP_RenderShadow(p as object, cancel = invalid as dynamic) as object
+    if p.support = 0
+        pixels = CreateObject("roByteArray")
+        for y = 0 to p.rasterHeight - 1
+            DKVP_CheckCancel(cancel)
+            for x = 0 to p.rasterWidth - 1
+                coverage# = DKVP_SourceCoverage(p, x + p.offsetX - p.shiftX, y + p.offsetY - p.shiftY)
+                DKVP_PushPixel(pixels, p.color, p.alpha * coverage#)
+            end for
+        end for
+        DKVP_CheckCancel(cancel)
+        return DKVP_Result(p, pixels)
+    end if
+    weights = DKVP_Gaussian(p.sigma)
+    source = CreateObject("roByteArray")
+    width = p.rasterWidth
+    height = p.rasterHeight
+    for y = 0 to height - 1
+        DKVP_CheckCancel(cancel)
+        py# = y + p.offsetY - p.shiftY
+        for x = 0 to width - 1
+            px# = x + p.offsetX - p.shiftX
+            coverage# = DKVP_SourceCoverage(p, px#, py#)
+            source.Push(DKVP_Byte(255# * coverage#))
+        end for
+    end for
+    horizontal = []
+    for y = 0 to height - 1
+        DKVP_CheckCancel(cancel)
+        row = y * width
+        for x = 0 to width - 1
+            value# = 0#
+            fromX = DKVP_Max(0, x - p.support)
+            toX = DKVP_Min(width - 1, x + p.support)
+            for sx = fromX to toX
+                value# = value# + source[row + sx] * weights[sx - x + p.support]
+            end for
+            horizontal.Push(value#)
+        end for
+    end for
+    source = invalid
+    pixels = CreateObject("roByteArray")
+    for y = 0 to height - 1
+        DKVP_CheckCancel(cancel)
+        fromY = DKVP_Max(0, y - p.support)
+        toY = DKVP_Min(height - 1, y + p.support)
+        for x = 0 to width - 1
+            value# = 0#
+            for sy = fromY to toY
+                value# = value# + horizontal[sy * width + x] * weights[sy - y + p.support]
+            end for
+            DKVP_PushPixel(pixels, p.color, value# / 255# * p.alpha)
+        end for
+    end for
+    DKVP_CheckCancel(cancel)
+    return DKVP_Result(p, pixels)
+end function
+
+' A mask pixel is a constant alpha over its unit square. Integrate its overlap
+' with the rounded shape, rather than multiplying two edge coverage values.
+function DKVP_SourceCoverage(p as object, x as double, y as double) as double
+    if p.mask = invalid and p.sourcePixels = invalid then return DKVP_Coverage(p, x, y)
+    x0 = Int(x)
+    y0 = Int(y)
+    area# = 0#
+    for j = 0 to 1
+        sy = y0 + j
+        for i = 0 to 1
+            sx = x0 + i
+            if sx >= 0 and sx < p.sourceWidth and sy >= 0 and sy < p.sourceHeight
+                index = sy * p.sourceWidth + sx
+                if p.mask <> invalid
+                    alpha = p.mask[index]
+                else
+                    alpha = p.sourcePixels[index * 4 + 3]
+                end if
+                left# = DKVP_Max(x, sx)
+                top# = DKVP_Max(y, sy)
+                right# = DKVP_Min(x + 1#, sx + 1#)
+                bottom# = DKVP_Min(y + 1#, sy + 1#)
+                area# = area# + alpha / 255# * DKVP_RectArea(p, left#, top#, right#, bottom#)
+            end if
+        end for
+    end for
+    return area#
+end function
+
+' Bilinear sampling in pixel-edge coordinates; outside source is transparent.
+function DKVP_MaskSample(p as object, x as double, y as double) as double
+    x0 = Int(x - 0.5#)
+    y0 = Int(y - 0.5#)
+    fx# = x - 0.5# - x0
+    fy# = y - 0.5# - y0
+    value# = 0#
+    for j = 0 to 1
+        wy# = fy#
+        if j = 0 then wy# = 1# - fy#
+        for i = 0 to 1
+            wx# = fx#
+            if i = 0 then wx# = 1# - fx#
+            sx = x0 + i
+            sy = y0 + j
+            if sx >= 0 and sx < p.sourceWidth and sy >= 0 and sy < p.sourceHeight
+                index = sy * p.sourceWidth + sx
+                if p.mask <> invalid
+                    sample = p.mask[index]
+                else
+                    sample = p.sourcePixels[index * 4 + 3]
+                end if
+                value# = value# + sample * wx# * wy#
+            end if
+        end for
+    end for
+    return value# / 255#
+end function

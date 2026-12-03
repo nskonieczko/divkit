@@ -1,0 +1,188 @@
+' decimalFormat(number, pattern[, locale]) - port of the web implementation built on
+' Intl.NumberFormat (half-even rounding of the shortest decimal representation).
+
+function DKE_DecimalFormat(value as object, pattern as string, locale as string) as string
+    noGroup = pattern.Replace(",", "")
+    rx1 = CreateObject("roRegex", "^((#+)|(#*0+))(\.0*#*)?$", "")
+    rx2 = CreateObject("roRegex", "^#*0*\.((0*#*)|(#+))$", "")
+    rx3 = CreateObject("roRegex", ",.*,", "")
+    dotIdx = pattern.Instr(".")
+    if (not rx1.IsMatch(noGroup) and not rx2.IsMatch(noGroup)) or rx3.IsMatch(pattern) or (pattern.Instr(",") > dotIdx and dotIdx > -1)
+        throw DKE_Error("Incorrect format pattern.")
+    end if
+    rawParts = pattern.Split(".")
+    rawInteger = rawParts[0]
+    rawFraction = ""
+    if rawParts.Count() > 1 then rawFraction = rawParts[1]
+    clean = CreateObject("roRegex", "[^#0.]", "").ReplaceAll(pattern, "")
+    parts = clean.Split(".")
+    integer = parts[0]
+    fraction = ""
+    if parts.Count() > 1 then fraction = parts[1]
+    groupIndex = rawInteger.Instr(",")
+    digitsInGroup = -1
+    if groupIndex > -1 then digitsInGroup = Len(rawInteger) - groupIndex - 1
+    if (groupIndex > -1 and digitsInGroup < 1) or rawFraction.Instr(",") > -1
+        throw DKE_Error("Incorrect format pattern.")
+    end if
+
+    minInt = 0
+    while minInt < Len(integer) and Mid(integer, Len(integer) - minInt, 1) = "0"
+        minInt = minInt + 1
+    end while
+    minFrac = 0
+    while minFrac < Len(fraction) and Mid(fraction, minFrac + 1, 1) = "0"
+        minFrac = minFrac + 1
+    end while
+    maxFrac = minFrac
+    while maxFrac < Len(fraction) and Mid(fraction, maxFrac + 1, 1) = "#"
+        maxFrac = maxFrac + 1
+    end while
+    if minInt < 1 then minInt = 1
+    if minInt > 21 then minInt = 21
+    if minFrac > 100 then minFrac = 100
+    if maxFrac > 100 then maxFrac = 100
+
+    sym = DKE_LocaleNumberSymbols(locale)
+    result = DKE_FormatFixed(value, minInt, minFrac, maxFrac, sym)
+
+    if groupIndex > -1 and digitsInGroup > 0
+        resultParts = result.Split(sym.decimal)
+        intChars = resultParts[0].Split("")
+        n = intChars.Count()
+        res = ""
+        for i = n - 1 to 0 step -1
+            res = intChars[i] + res
+            if i > 0 and (n - i) mod digitsInGroup = 0 then res = sym.group + res
+        end for
+        if resultParts.Count() > 1 then res = res + sym.decimal + resultParts[1]
+        result = res
+    end if
+    if minFrac = 0 and maxFrac = 0 and Right(pattern, 1) = "."
+        result = result + sym.decimal
+    end if
+    return result
+end function
+
+function DKE_LocaleNumberSymbols(locale as string) as object
+    sym = { group: ",", decimal: ".", digits: invalid }
+    if locale = "" then return sym
+    lang = LCase(locale.Split("-")[0])
+    if lang = "ru" or lang = "uk" or lang = "be" or lang = "kk"
+        sym.group = Chr(160)
+        sym.decimal = ","
+    else if lang = "de" or lang = "es" or lang = "it" or lang = "tr" or lang = "id"
+        sym.group = "."
+        sym.decimal = ","
+    else if lang = "fr"
+        sym.group = Chr(8239)
+        sym.decimal = ","
+    else if lang = "ar"
+        sym.group = Chr(1644)
+        sym.decimal = Chr(1643)
+        sym.digits = []
+        for i = 0 to 9
+            sym.digits.Push(Chr(1632 + i))
+        end for
+    end if
+    if LCase(locale).Instr("-u-nu-hanidec") >= 0
+        sym.digits = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+    end if
+    return sym
+end function
+
+' Formats |value| with Intl-like digit options (no grouping), applying locale symbols.
+function DKE_FormatFixed(value as object, minInt as integer, minFrac as integer, maxFrac as integer, sym as object) as string
+    neg = false
+    if value.t = "integer"
+        v& = value.v
+        neg = v& < 0
+        s = v&.ToStr()
+        if neg then s = Mid(s, 2)
+        intPart = s
+        fracPart = ""
+    else
+        x# = value.v
+        if x# <> x# then return "NaN"
+        neg = x# < 0 or DK_IsNegZero(x#)
+        if neg then x# = -x#
+        if not DK_IsFinite(x#)
+            if neg then return "-∞"
+            return "∞"
+        end if
+        if x# = 0
+            digits = ""
+            point = 0
+        else
+            sd = DK_ShortestDigits(x#)
+            digits = sd.digits
+            point = sd.point
+        end if
+        r = DKE_RoundHalfEven(digits, point, maxFrac)
+        digits = r.digits
+        point = r.point
+        ' value = 0.digits * 10^point
+        if point <= 0
+            intPart = "0"
+            fracPart = String(-point, "0") + digits
+        else if point >= Len(digits)
+            intPart = digits + String(point - Len(digits), "0")
+            fracPart = ""
+        else
+            intPart = Left(digits, point)
+            fracPart = Mid(digits, point + 1)
+        end if
+        if intPart = "" then intPart = "0"
+    end if
+    while Len(fracPart) > minFrac and Right(fracPart, 1) = "0"
+        fracPart = Left(fracPart, Len(fracPart) - 1)
+    end while
+    if Len(fracPart) < minFrac then fracPart = fracPart + String(minFrac - Len(fracPart), "0")
+    if Len(intPart) < minInt then intPart = String(minInt - Len(intPart), "0") + intPart
+    res = DKE_LocalizeDigits(intPart, sym)
+    if fracPart <> "" then res = res + sym.decimal + DKE_LocalizeDigits(fracPart, sym)
+    if neg then res = "-" + res
+    return res
+end function
+
+function DKE_LocalizeDigits(s as string, sym as object) as string
+    if sym.digits = invalid then return s
+    out = ""
+    for i = 1 to Len(s)
+        out = out + sym.digits[Asc(Mid(s, i, 1)) - 48]
+    end for
+    return out
+end function
+
+' Rounds 0.digits * 10^point to maxFrac fraction digits (half-even). Returns { digits, point }.
+function DKE_RoundHalfEven(digits as string, point as integer, maxFrac as integer) as object
+    keep = point + maxFrac
+    if keep >= Len(digits) then return { digits: digits, point: point }
+    if keep < 0 then return { digits: "", point: point }
+    nextDigit = Asc(Mid(digits, keep + 1, 1)) - 48
+    restNonZero = false
+    for i = keep + 2 to Len(digits)
+        if Mid(digits, i, 1) <> "0"
+            restNonZero = true
+            exit for
+        end if
+    end for
+    head = Left(digits, keep)
+    lastOdd = false
+    if keep > 0 then lastOdd = ((Asc(Right(head, 1)) - 48) mod 2) = 1
+    up = nextDigit > 5 or (nextDigit = 5 and (restNonZero or lastOdd))
+    if not up then return { digits: head, point: point }
+    chars = head.Split("")
+    i = keep - 1
+    while i >= 0
+        if chars[i] = "9"
+            chars[i] = "0"
+            i = i - 1
+        else
+            chars[i] = Chr(Asc(chars[i]) + 1)
+            exit while
+        end if
+    end while
+    if i < 0 then return { digits: "1" + chars.Join(""), point: point + 1 }
+    return { digits: chars.Join(""), point: point }
+end function

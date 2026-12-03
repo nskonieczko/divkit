@@ -1,0 +1,13 @@
+{
+  "rootDir": ".",
+  "files": [
+    "manifest",
+    "source/**/*",
+    { "src": "../../src/source/divkit/util/**/*", "dest": "source/divkit/util" },
+    { "src": "../../src/source/divkit/expr/**/*", "dest": "source/divkit/expr" },
+    { "src": "../../../../test_data/expression_test_data/*.json", "dest": "tests" }
+  ],
+  "stagingDir": "../../build/expr-shared",
+  "retainStagingDir": true,
+  "createPackage": false
+}

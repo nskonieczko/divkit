@@ -29,6 +29,9 @@ Client side libraries for rendering UI on Android, iOS and Web.
 
 [Android](client/android/), [iOS](client/ios/), [Web](client/web/divkit)
 
+An experimental [Roku client](client/roku/) is also available. See its feature-parity matrix
+and device-validation limitations before using it in a production channel.
+
 ### Json-builder
 
 Server side libraries for building JSON in DivKit format.

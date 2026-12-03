@@ -1,0 +1,30 @@
+' Inspect from inside the component: SceneGraph encapsulates its internal child tree.
+function visualState() as object
+    result = { pending: 0, uris: [], tasks: [] }
+    if m.dkv = invalid then return result
+    if DKL_IsAA(m.dkv.visuals)
+        for each id in m.dkv.visuals.Keys()
+            entry = m.dkv.visuals[id]
+            if entry.task <> invalid
+                result.pending++
+                result.tasks.Push(entry.task)
+            else if not entry.cancelled and entry.result.error = ""
+                result.uris.Push(entry.result.uri)
+            end if
+        end for
+    end if
+    if DKL_IsAA(m.dkv.ninePatches)
+        for each id in m.dkv.ninePatches.Keys()
+            entry = m.dkv.ninePatches[id]
+            if entry.task <> invalid
+                result.pending++
+                result.tasks.Push(entry.task)
+            else if not entry.cancelled and entry.result.error = ""
+                for each tile in entry.result.tiles
+                    result.uris.Push(tile.uri)
+                end for
+            end if
+        end for
+    end if
+    return result
+end function

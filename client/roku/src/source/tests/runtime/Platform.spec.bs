@@ -1,0 +1,221 @@
+namespace tests
+    @suite("Roku platform runtime")
+    class PlatformRuntimeTests extends rooibos.BaseTestSuite
+        @describe("Global variables")
+        @it("notifies multiple cards, permits local shadowing and unregisters destroyed cards")
+        function _()
+            globals = DKR_CreateGlobalVariables([{ name: "shared", type: "integer", value: 1 }])
+            data = DK_JsonParse(`{"card":{"log_id":"globals","states":[{"state_id":0,"div":{"type":"text","text":"@{shared}"}}]}}`)
+            first = DKR_CreateCard(data, { globals: globals })
+            second = DKR_CreateCard(data, { globals: globals })
+            first.setVariable("shared", 7)
+            m.assertEqual(first.resolve().text, 7&)
+            m.assertEqual(second.resolve().text, 7&)
+            data.card.variables = [{ name: "shared", type: "integer", value: 3 }]
+            shadow = DKR_CreateCard(data, { globals: globals })
+            globals.setVariable("shared", 9)
+            m.assertEqual(second.resolve().text, 9&)
+            m.assertEqual(shadow.resolve().text, 3&)
+            first.destroy()
+            m.assertEqual(globals.cards.Count(), 2)
+            globals.addVariable({ name: "later", type: "string", value: "added" })
+            m.assertEqual(second.getVariable("later").v, "added")
+            second.destroy()
+            shadow.destroy()
+            m.assertEqual(globals.cards.Count(), 0)
+        end function
+
+        @it("imports a global snapshot atomically before running dependent triggers")
+        function _()
+            globals = DKR_CreateGlobalVariables([{ name: "x", type: "integer", value: 0 }, { name: "y", type: "integer", value: 0 }])
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"globals","variables":[{"name":"fired","type":"integer","value":0}],"variable_triggers":[{"condition":"@{x > y}","actions":[{"typed":{"type":"set_variable","variable_name":"fired","value":{"type":"integer","value":1}}}]}],"states":[{"state_id":0,"div":{"type":"text","text":"ok"}}]}}`), { globals: globals })
+            globals.importValues({ x: { type: "integer", value: 1 }, y: { type: "integer", value: 2 } })
+            m.assertEqual(c.getVariable("fired").v, 0&)
+            m.assertEqual(c.getErrors(), [])
+            c.destroy()
+        end function
+
+        function networkCard() as object
+            return DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"network","variables":[{"name":"status","type":"integer","value":0}],"states":[{"state_id":0,"div":{"type":"text","id":"target","text":"old","variables":[{"name":"value","type":"string","value":"local"}]}}]}}`))
+        end function
+
+        @describe("Network actions")
+        @it("retains URL download callbacks and resolves their expressions on completion")
+        function _()
+            c = m.networkCard()
+            host = { actions: [], viewAction: sub(action as object, path as string)
+                m.actions.Push(action)
+            end sub }
+            c.host = host
+            c.handleAction({ url: "div-action://download?url=https%3A%2F%2Fexample.test%2Fpatch", download_callbacks: { on_success_actions: [{ typed: { type: "set_variable", variable_name: "status", value: { type: "integer", value: "@{status + 1}" } } }] } }, "0")
+            c.setVariable("status", 5)
+            m.assertEqual(host.actions[0].url, "https://example.test/patch")
+            m.assertTrue(DKR_CompleteRequest(c, host.actions[0], "0", { status: 200, body: `{"changes":[{"id":"target","items":[{"type":"separator"}]}]}` }))
+            m.assertEqual(c.getVariable("status").v, 6&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("serializes the target's visible variables and preserves explicit content type")
+        function _()
+            c = m.networkCard()
+            request = DKR_PrepareRequest(c, { type: "submit", __target_path: "0", request: { url: "https://example.test/submit", method: "put", headers: [{ name: "content-type", value: "application/vnd.test+json" }] } }, "")
+            m.assertEqual(request.method, "PUT")
+            m.assertEqual(DK_JsonParse(request.body), DK_JsonParse(`{"status":0,"value":"local"}`))
+            m.assertEqual(request.headers, [{ name: "content-type", value: "application/vnd.test+json" }])
+        end function
+
+        @it("rejects local URL schemes and GET bodies before starting a Task")
+        function _()
+            c = m.networkCard()
+            error = ""
+            try
+                DKR_PrepareRequest(c, { type: "download", url: "file:///private/data" }, "")
+            catch e
+                error = DKE_ErrMessage(e)
+            end try
+            m.assertEqual(error, "Network actions require an HTTP(S) URL")
+            try
+                DKR_PrepareRequest(c, { type: "submit", __target_path: "0", request: { url: "https://example.test", method: "get" } }, "")
+            catch e
+                error = DKE_ErrMessage(e)
+            end try
+            m.assertEqual(error, "Can't send variables using the get/head method.")
+        end function
+
+        @it("applies downloaded patches before evaluating success callbacks")
+        function _()
+            c = m.networkCard()
+            action = {
+                type: "download",
+                on_success_actions: [{ typed: { type: "set_variable", variable_name: "status", value: { type: "integer", value: "@{status + 1}" } } }]
+            }
+            c.setVariable("status", 7)
+            m.assertTrue(DKR_CompleteRequest(c, action, "", { status: 200, body: `{"changes":[{"id":"target","items":[{"type":"text","text":"new"}]}]}` }))
+            m.assertEqual(c.resolve().text, "new")
+            m.assertEqual(c.getVariable("status").v, 8&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("runs failure callbacks for HTTP and invalid patch failures")
+        function _()
+            c = m.networkCard()
+            action = { type: "download", on_fail_actions: [{ typed: { type: "set_variable", variable_name: "status", value: { type: "integer", value: -1 } } }] }
+            m.assertFalse(DKR_CompleteRequest(c, action, "", { status: 503, body: "" }))
+            m.assertEqual(c.getVariable("status").v, -1&)
+            m.assertEqual(c.getErrors(), ["HTTP 503"])
+            c.setVariable("status", 0)
+            m.assertFalse(DKR_CompleteRequest(c, action, "", { status: 200, body: "not JSON" }))
+            m.assertEqual(c.getVariable("status").v, -1&)
+            m.assertEqual(c.resolve().text, "old")
+            m.assertEqual(c.getErrors().Count(), 2)
+            c.setVariable("status", 0)
+            m.assertFalse(DKR_CompleteRequest(c, action, "", { status: 200, body: "{}" }))
+            m.assertEqual(c.getVariable("status").v, -1&)
+            m.assertEqual(c.getErrors()[2], "Incorrect patch")
+        end function
+
+        @describe("Reference easing")
+        @it("matches Web lookup samples and keeps endpoints finite")
+        function _()
+            m.assertEqual(DK_Ease(0.5#, "ease"), 0.8122#)
+            m.assertEqual(DK_Ease(0.5#, "spring"), 0.8517#)
+            m.assertEqual(DK_Ease(0.25#, "ease_in"), 0.015625#)
+            m.assertEqual(DK_Ease(0.75#, "ease_out"), 0.984375#)
+            for each interpolator in ["ease", "spring", "ease_in", "ease_out", "ease_in_out", "linear"]
+                m.assertEqual(DK_Ease(0, interpolator), 0#)
+                m.assertEqual(DK_Ease(1, interpolator), 1#)
+                value = DK_Ease(0.999#, interpolator)
+                m.assertTrue(value >= 0 and value <= 1)
+            end for
+        end function
+
+        function backend() as object
+            return {
+                values: DK_Dict(), flushes: 0,
+                exists: function(key as string) as boolean
+                    return m.values.DoesExist(key)
+                end function,
+                read: function(key as string) as string
+                    return m.values[key]
+                end function,
+                write: function(key as string, value as string) as boolean
+                    m.values[key] = value
+                    return true
+                end function,
+                delete: function(key as string) as boolean
+                    m.values.Delete(key)
+                    return true
+                end function,
+                flush: function() as boolean
+                    m.flushes++
+                    return true
+                end function
+            }
+        end function
+
+        @describe("Durable storage")
+        @it("shares global values across cards and isolates durable card namespaces")
+        function _()
+            backend = m.backend()
+            first = DKR_CreatePersistentStore("first", backend)
+            second = DKR_CreatePersistentStore("second", backend)
+            first.set("Key", "integer", 9007199254740991&, 60, invalid)
+            first.set("Key", "string", "card only", 60, "card")
+            first.set("key", "string", "lower case", 60, "card")
+            m.assertEqual(second.get("Key", "integer", "global"), 9007199254740991&)
+            m.assertInvalid(second.get("Key", "string", "card"))
+            reopened = DKR_CreatePersistentStore("first", backend)
+            m.assertEqual(reopened.get("Key", "string", "card"), "card only")
+            m.assertEqual(reopened.get("key", "string", "card"), "lower case")
+            m.assertInvalid(reopened.get("Key", "number", "global"))
+            m.assertEqual(backend.flushes, 3)
+        end function
+
+        @it("expires using wall-clock time even without advancing a card")
+        function _()
+            store = DKR_CreatePersistentStore("expiry", m.backend())
+            store.time = 1000#
+            store.now = function() as double
+                return m.time
+            end function
+            store.set("value", "dict", { Case: [1&, true] }, 1, "global")
+            m.assertEqual(store.get("value", "dict", invalid), { Case: [1&, true] })
+            store.time = 2000#
+            m.assertInvalid(store.get("value", "dict", invalid))
+            m.assertEqual(store.backend.values.Count(), 0)
+            m.assertEqual(store.backend.flushes, 2)
+        end function
+
+        @it("dispatches stored-value actions to the host store and reports write failures")
+        function _()
+            backend = m.backend()
+            backend.flush = function() as boolean
+                return false
+            end function
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"store","states":[{"state_id":0,"div":{"type":"text","text":"ok"}}]}}`), { store: DKR_CreatePersistentStore("store", backend) })
+            c.handleAction({ typed: { type: "set_stored_value", name: "value", value: { type: "integer", value: 3 }, lifetime: 30 } })
+            m.assertEqual(c.getErrors(), ["Cannot persist stored value: value"])
+        end function
+
+        @describe("Layout feedback")
+        @it("publishes rounded logical dimensions into the nearest variable scope")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"layout","variables":[{"name":"w","type":"integer","value":0}],"states":[{"state_id":0,"div":{"type":"text","text":"@{w}","variables":[{"name":"w","type":"integer","value":1},{"name":"h","type":"integer","value":0}]}}]}}`))
+            provider = { width_variable_name: "w", height_variable_name: "h" }
+            m.assertTrue(DKR_LayoutFeedback(c, "0", provider, 151, 75, 1.5))
+            m.assertEqual(c.getVariable("w", "0").v, 101&)
+            m.assertEqual(c.getVariable("h", "0").v, 50&)
+            m.assertEqual(c.getVariable("w").v, 0&)
+            m.assertFalse(DKR_LayoutFeedback(c, "0", provider, 151, 75, 1.5))
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("reports missing and incorrectly typed layout variables without changing them")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"layout","variables":[{"name":"w","type":"string","value":"unchanged"}],"states":[{"state_id":0,"div":{"type":"text","text":"ok"}}]}}`))
+            m.assertFalse(DKR_LayoutFeedback(c, "0", { width_variable_name: "w", height_variable_name: "missing" }, 100, 100, 1))
+            m.assertEqual(c.getVariable("w").v, "unchanged")
+            m.assertEqual(c.getErrors(), ["Layout variable must have integer type: w", "Missing layout variable: missing"])
+        end function
+    end class
+end namespace

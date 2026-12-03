@@ -1,0 +1,168 @@
+namespace tests
+    @suite("Expressions: built-in functions")
+    class ExprFunctionsTests extends rooibos.BaseTestSuite
+
+        @describe("std / conversions")
+
+        @it("converts between types")
+        @params("toString(1.0)", "string:1.0")
+        @params("toString(0.1 + 0.2)", "string:0.30000000000000004")
+        @params("toString(true)", "string:true")
+        @params("toNumber('1.5')", "number:1.5")
+        @params("toInteger('42')", "integer:42")
+        @params("toInteger(3.9)", "integer:3")
+        @params("toBoolean('true')", "boolean:true")
+        @params("toColor('#f00')", "color:#FFFF0000")
+        @params("toUrl('https://ya.ru')", "url:https://ya.ru")
+        @params("encodeUri('a b')", "string:a%20b")
+        @params("decodeUri('a%20b')", "string:a b")
+        @params("1.5.toString()", "string:1.5")
+        function _(expr, expected)
+            m.assertEqual(DKET_Str(expr), expected)
+        end function
+
+        @it("reports conversion errors")
+        function _()
+            m.assertEqual(DKET_Str("toInteger('abc')"), "error: Failed to evaluate [toInteger('abc')]. Unable to convert value to Integer.")
+        end function
+
+        @describe("math")
+
+        @it("computes math functions")
+        @params("sum(1, 2, 3)", "integer:6")
+        @params("sum(1.5, 2)", "number:3.5")
+        @params("div(7, 2)", "integer:3")
+        @params("mod(-7, 3)", "integer:-1")
+        @params("abs(-5)", "integer:5")
+        @params("max(1, 5, 3)", "integer:5")
+        @params("minNumber()", "number:5.0E-324")
+        @params("maxNumber()", "number:1.7976931348623157E308")
+        @params("round(2.5)", "number:3.0")
+        @params("floor(-1.5)", "number:-2.0")
+        @params("ceil(1.2)", "number:2.0")
+        @params("signum(-3.0)", "number:-1.0")
+        @params("copySign(2.0, -1.0)", "number:-2.0")
+        function _(expr, expected)
+            m.assertEqual(DKET_Str(expr), expected)
+        end function
+
+        @it("detects integer overflow in functions")
+        function _()
+            m.assertEqual(DKET_Str("mul(9223372036854775807, 2)"), "error: Failed to evaluate [mul(9223372036854775807, 2)]. Integer overflow.")
+        end function
+
+        @describe("trigonometry")
+
+        @it("computes with double precision")
+        function _()
+            m.assertEqual(DKET_Str("pi()"), "number:3.141592653589793")
+            m.assertEqual(DKET_Str("toDegrees(pi())"), "number:180.0")
+            r = DKET_Eval("sin(pi() / 6)")
+            m.assertTrue(DK_AbsDouble(r.v - 0.5#) < 1e-12#)
+        end function
+
+        @describe("colors")
+
+        @it("reads and writes components")
+        @params("getColorRed('#FF102030')", "number:0.06274509803921569")
+        @params("setColorAlpha('#102030', 0.5)", "color:#80102030")
+        @params("rgb(1.0, 0.0, 0.0)", "color:#FFFF0000")
+        @params("argb(0.0, 1.0, 1.0, 1.0)", "color:#00FFFFFF")
+        function _(expr, expected)
+            m.assertEqual(DKET_Str(expr), expected)
+        end function
+
+        @describe("strings")
+
+        @it("manipulates strings")
+        @params("len('abc')", "integer:3")
+        @params("contains('abc', 'b')", "boolean:true")
+        @params("substring('abcdef', 1, 3)", "string:bc")
+        @params("replaceAll('a-b-c', '-', '+')", "string:a+b+c")
+        @params("index('abcabc', 'c')", "integer:2")
+        @params("lastIndex('abcabc', 'c')", "integer:5")
+        @params("trim('  a  ')", "string:a")
+        @params("toUpperCase('abc')", "string:ABC")
+        @params("padStart('5', 3, '0')", "string:005")
+        @params("testRegex('abc', 'b+')", "boolean:true")
+        @params("encodeRegex('a.b')", "string:a\.b")
+        @params("decimalFormat(1234.5, '#,##0.00')", "string:1,234.50")
+        function _(expr, expected)
+            m.assertEqual(DKET_Str(expr), expected)
+        end function
+
+        @it("reports string bounds errors")
+        function _()
+            m.assertEqual(DKET_Str("substring('abc', 2, 1)"), "error: Failed to evaluate [substring('abc', 2, 1)]. Indexes should be in ascending order.")
+        end function
+
+        @it("warns about empty padding")
+        function _()
+            res = DKE_EvalString("@{padStart('a', 3, '')}", DKET_Context())
+            m.assertEqual(res.result.v, "a")
+            m.assertEqual(res.warnings, ["String for padding is empty."])
+        end function
+
+        @describe("intervals and datetime")
+
+        @it("splits durations")
+        @params("getIntervalSeconds(61000)", "integer:1")
+        @params("getIntervalTotalMinutes(3600000)", "integer:60")
+        function _(expr, expected)
+            m.assertEqual(DKET_Str(expr), expected)
+        end function
+
+        @it("handles datetime values in UTC")
+        function _()
+            DKE_SetTimeZoneOffset(0)
+            m.assertEqual(DKET_Str("parseUnixTime(86400)"), "datetime:1970-01-02 00:00:00")
+            m.assertEqual(DKET_Str("getDayOfWeek(parseUnixTime(0))"), "integer:4")
+            m.assertEqual(DKET_Str("setMonth(parseUnixTime(0), 2)"), "datetime:1970-02-01 00:00:00")
+            m.assertEqual(DKET_Str("setDay(parseUnixTime(0), -1)"), "datetime:1969-12-31 00:00:00")
+            m.assertEqual(DKET_Str("setHours(parseUnixTime(0), 24)"), "error: Failed to evaluate [setHours(1970-01-01 00:00:00, 24)]. Expecting hours in [0..23], instead got 24.")
+            m.assertEqual(DKET_Str("getTimestamp(addMillis(parseUnixTime(1), 5))"), "integer:1005")
+        end function
+
+        @it("formats dates")
+        function _()
+            DKE_SetTimeZoneOffset(0)
+            m.assertEqual(DKET_Str("formatDateAsUTC(parseUnixTime(3600 * 13 + 34 * 60), 'yyyy-MM-dd K:mm a')"), "string:1970-01-01 1:34 PM")
+            m.assertEqual(DKET_Str("formatDateAsUTCWithLocale(parseUnixTime(3888000), 'E, d MMMM y G', 'ru-RU')"), "string:вс, 15 февраля 1970 н. э.")
+            m.assertEqual(DKET_Str("formatDateAsUTC(parseUnixTime(0), 'EEEE \'at\'')"), "string:Thursday at")
+            m.assertEqual(DKET_Str("formatDateAsUTC(parseUnixTime(0), 'b')"), "error: Failed to evaluate [formatDateAsUTC(1970-01-01 00:00:00, 'b')]. Format string contains an unescaped latin alphabet character " + Chr(34) + "b" + Chr(34))
+        end function
+
+        @describe("arrays and dicts")
+
+        @it("reads arrays")
+        function _()
+            vars = { arr: DKE_Val("array", [1&, "two", 3.5#, true]) }
+            m.assertEqual(DKET_Str("getIntegerFromArray(arr, 0)", vars), "integer:1")
+            m.assertEqual(DKET_Str("arr.getString(1)", vars), "string:two")
+            m.assertEqual(DKET_Str("getOptNumberFromArray(arr, 10, 1.0)", vars), "number:1.0")
+            m.assertEqual(DKET_Str("len(arr)", vars), "integer:4")
+            m.assertEqual(DKET_Str("getStringFromArray(arr, 5)", vars), "error: Failed to evaluate [getStringFromArray(<array>, 5)]. Requested index (5) out of bounds array size (4).")
+        end function
+
+        @it("filters arrays with custom functions")
+        function _()
+            ctx = DKET_Context({ arr: DKE_Val("array", [1&, 2&, 3&, 4&]) })
+            custom = DK_Dict()
+            custom["isEven"] = [{ args: [{ type: "integer", name: "x" }], argNames: ["x"], returnType: "boolean", body: "@{x % 2 == 0}" }]
+            ctx.customFunctions = custom
+            r = DKE_EvalString("@{arr.filter(isEven)}", ctx).result
+            m.assertEqual(DKE_ValToString(r, true), "[2,4]")
+        end function
+
+        @it("reads nested dicts")
+        function _()
+            d = DK_JsonParse("{""a"": {""b"": [10, 20]}, ""s"": ""x""}")
+            vars = { d: DKE_Val("dict", d) }
+            m.assertEqual(DKET_Str("getIntegerFromDict(d, 'a', 'b', '1')", vars), "integer:20")
+            m.assertEqual(DKET_Str("d.getString('s')", vars), "string:x")
+            m.assertEqual(DKET_Str("d.containsKey('a')", vars), "boolean:true")
+            m.assertEqual(DKET_Str("getOptStringFromDict('fb', d, 'zz')", vars), "string:fb")
+            m.assertEqual(DKET_Str("getStringFromDict(d, 'zz')", vars), "error: Failed to evaluate [getStringFromDict(<dict>, 'zz')]. Missing property " + Chr(34) + "zz" + Chr(34) + " in the dict.")
+        end function
+    end class
+end namespace

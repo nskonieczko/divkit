@@ -1,0 +1,252 @@
+' Double / LongInteger math helpers. BrightScript's Int/Fix saturate at 32 bits and its
+' transcendental builtins return 32-bit floats, so double-precision versions live here.
+
+function DK_Trunc(x as double) as double
+    if x <> x then return x
+    if x < 4.5e15# and x > -4.5e15#
+        l& = x
+        return DK_ToDouble(l&)
+    end if
+    return x
+end function
+
+function DK_Floor(x as double) as double
+    t# = DK_Trunc(x)
+    if t# > x then return t# - 1#
+    return t#
+end function
+
+function DK_Ceil(x as double) as double
+    t# = DK_Trunc(x)
+    if t# < x then return t# + 1#
+    return t#
+end function
+
+' JavaScript Math.round.
+function DK_JsRound(x as double) as double
+    f# = DK_Floor(x)
+    if x - f# >= 0.5# then return f# + 1#
+    return f#
+end function
+
+' JavaScript % on doubles (exact; sign of the dividend).
+function DK_Fmod(a as double, b as double) as double
+    if a <> a or b <> b or b = 0# or not DK_IsFinite(a) then return DK_NaN()
+    if not DK_IsFinite(b) then return a
+    neg = a < 0
+    r# = a
+    if neg then r# = -a
+    d# = b
+    if d# < 0 then d# = -d#
+    if r# < d# then return a
+    maxHalf# = 8.9e307#
+    t# = d#
+    while t# <= r# / 2# and t# < maxHalf#
+        t# = t# * 2#
+    end while
+    while t# >= d#
+        if r# >= t# then r# = r# - t#
+        t# = t# / 2#
+    end while
+    if neg then return -r#
+    return r#
+end function
+
+function DK_LongMin() as longinteger
+    return -9223372036854775807& - 1&
+end function
+
+function DK_LongMax() as longinteger
+    return 9223372036854775807&
+end function
+
+' Overflow-checked LongInteger arithmetic: returns invalid on overflow.
+function DK_AddLong(a as longinteger, b as longinteger) as dynamic
+    r& = a + b
+    if a >= 0 and b >= 0 and r& < 0 then return invalid
+    if a < 0 and b < 0 and r& >= 0 then return invalid
+    return r&
+end function
+
+function DK_SubLong(a as longinteger, b as longinteger) as dynamic
+    r& = a - b
+    if a >= 0 and b < 0 and r& < 0 then return invalid
+    if a < 0 and b >= 0 and r& >= 0 then return invalid
+    return r&
+end function
+
+function DK_MulLong(a as longinteger, b as longinteger) as dynamic
+    if a = 0 or b = 0 then return 0&
+    minL& = DK_LongMin()
+    if (a = minL& and b = -1) or (b = minL& and a = -1) then return invalid
+    if a > -3037000499& and a < 3037000499& and b > -3037000499& and b < 3037000499&
+        return a * b
+    end if
+    r& = a * b
+    if r& \ b <> a then return invalid
+    if (a = minL& or b = minL&) and a <> 1 and b <> 1 then return invalid
+    return r&
+end function
+
+function DK_AbsDouble(x as double) as double
+    if x < 0 then return -x
+    return x
+end function
+
+function DK_Sqrt(x as double) as double
+    if x <> x or x < 0 then return DK_NaN()
+    if x = 0# or not DK_IsFinite(x) then return x
+    y# = Sqr(x)
+    if y# = 0# or not DK_IsFinite(y#)
+        d = DK_Decompose(x)
+        y# = Sqr(DK_ToDouble(d.m)) * Sqr(DK_Pow2(d.e))
+    end if
+    for i = 1 to 4
+        y# = (y# + x / y#) / 2#
+    end for
+    return y#
+end function
+
+function DK_Pi() as double
+    return 3.141592653589793#
+end function
+
+' Reduces x to r in [-pi/4, pi/4] with x = q * pi/2 + r; returns { r, q (0..3) }.
+function DK_TrigReduce(x as double) as object
+    p1# = 1.5707963267341256#
+    p2# = 6.077100506506192e-11#
+    p3# = 2.0222662487959506e-21#
+    k# = DK_JsRound(x / 1.5707963267948966#)
+    r# = ((x - k# * p1#) - k# * p2#) - k# * p3#
+    q# = DK_Fmod(k#, 4#)
+    if q# < 0 then q# = q# + 4#
+    qi = DK_ToLong(q#)
+    return { r: r#, q: qi }
+end function
+
+function DK_SinPoly(x as double) as double
+    x2# = x * x
+    term# = x
+    sum# = x
+    for n = 1 to 11
+        term# = -term# * x2# / ((2 * n) * (2 * n + 1))
+        sum# = sum# + term#
+    end for
+    return sum#
+end function
+
+function DK_CosPoly(x as double) as double
+    x2# = x * x
+    term# = 1#
+    sum# = 1#
+    for n = 1 to 11
+        term# = -term# * x2# / ((2 * n - 1) * (2 * n))
+        sum# = sum# + term#
+    end for
+    return sum#
+end function
+
+function DK_Sin(x as double) as double
+    if not DK_IsFinite(x) then return DK_NaN()
+    red = DK_TrigReduce(x)
+    q = red.q
+    if q = 0 then return DK_SinPoly(red.r)
+    if q = 1 then return DK_CosPoly(red.r)
+    if q = 2 then return -DK_SinPoly(red.r)
+    return -DK_CosPoly(red.r)
+end function
+
+function DK_Cos(x as double) as double
+    if not DK_IsFinite(x) then return DK_NaN()
+    red = DK_TrigReduce(x)
+    q = red.q
+    if q = 0 then return DK_CosPoly(red.r)
+    if q = 1 then return -DK_SinPoly(red.r)
+    if q = 2 then return -DK_CosPoly(red.r)
+    return DK_SinPoly(red.r)
+end function
+
+function DK_Tan(x as double) as double
+    if not DK_IsFinite(x) then return DK_NaN()
+    red = DK_TrigReduce(x)
+    s# = DK_SinPoly(red.r)
+    c# = DK_CosPoly(red.r)
+    if red.q = 0 or red.q = 2 then return s# / c#
+    return -c# / s#
+end function
+
+function DK_Atan(x as double) as double
+    if x <> x then return x
+    if x < 0 then return -DK_Atan(-x)
+    halfPi# = 1.5707963267948966#
+    if not DK_IsFinite(x) then return halfPi#
+    if x > 1#
+        return halfPi# - DK_Atan(1# / x)
+    end if
+    if x > 0.41421356237309503#
+        return 0.7853981633974483# + DK_Atan((x - 1#) / (x + 1#))
+    end if
+    x2# = x * x
+    term# = x
+    sum# = x
+    for n = 1 to 30
+        term# = -term# * x2#
+        sum# = sum# + term# / (2 * n + 1)
+    end for
+    return sum#
+end function
+
+' JavaScript Math.atan2.
+function DK_Atan2(y as double, x as double) as double
+    if x <> x or y <> y then return DK_NaN()
+    pi# = DK_Pi()
+    if x = 0#
+        if y > 0 then return pi# / 2#
+        if y < 0 then return -pi# / 2#
+        if DK_IsNegZero(x)
+            if DK_IsNegZero(y) then return -pi#
+            return pi#
+        end if
+        return y
+    end if
+    if not DK_IsFinite(x) or not DK_IsFinite(y)
+        if not DK_IsFinite(x) and not DK_IsFinite(y)
+            r# = pi# / 4#
+            if x < 0 then r# = 3# * pi# / 4#
+            if y < 0 then return -r#
+            return r#
+        end if
+        if not DK_IsFinite(y)
+            if y > 0 then return pi# / 2#
+            return -pi# / 2#
+        end if
+        if x > 0
+            if y < 0 or DK_IsNegZero(y) then return -0#
+            return 0#
+        end if
+        if y < 0 or DK_IsNegZero(y) then return -pi#
+        return pi#
+    end if
+    a# = DK_Atan(y / x)
+    if x > 0 then return a#
+    if y < 0 or DK_IsNegZero(y) then return a# - pi#
+    return a# + pi#
+end function
+
+function DK_Asin(x as double) as double
+    if x <> x or x > 1 or x < -1 then return DK_NaN()
+    if x = 1# then return DK_Pi() / 2#
+    if x = -1# then return -DK_Pi() / 2#
+    return DK_Atan(x / DK_Sqrt((1# - x) * (1# + x)))
+end function
+
+function DK_Acos(x as double) as double
+    if x <> x or x > 1 or x < -1 then return DK_NaN()
+    if x = -1# then return DK_Pi()
+    return 2# * DK_Atan(DK_Sqrt((1# - x) / (1# + x)))
+end function
+
+function DK_IsNegZero(x as double) as boolean
+    if x <> 0# then return false
+    return (1# / x) < 0
+end function

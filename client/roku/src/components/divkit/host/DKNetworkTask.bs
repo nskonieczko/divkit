@@ -1,0 +1,45 @@
+sub init()
+    m.top.functionName = "DKHT_Run"
+end sub
+
+sub DKHT_Run()
+    request = m.top.request
+    response = { id: request.id, status: 0, body: "", error: "" }
+    transfer = invalid
+    try
+        port = CreateObject("roMessagePort")
+        transfer = CreateObject("roUrlTransfer")
+        transfer.SetMessagePort(port)
+        transfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
+        transfer.InitClientCertificates()
+        transfer.RetainBodyOnError(true)
+        transfer.EnableEncodings(true)
+        transfer.SetUrl(request.url)
+        transfer.SetRequest(request.method)
+        for each header in request.headers
+            if not transfer.AddHeader(header.name, header.value) then throw "Cannot add HTTP header"
+        end for
+        if request.method = "GET" or request.method = "HEAD"
+            started = transfer.AsyncGetToString()
+        else
+            started = transfer.AsyncPostFromString(request.body)
+        end if
+        if not started then throw "Cannot start HTTP request"
+        event = Wait(30000, port)
+        if type(event) <> "roUrlEvent"
+            transfer.AsyncCancel()
+            throw "HTTP request timed out"
+        end if
+        response.status = event.GetResponseCode()
+        response.body = event.GetString()
+        if response.status <= 0 then response.error = event.GetFailureReason()
+    catch e
+        if transfer <> invalid then transfer.AsyncCancel()
+        if type(e) = "roAssociativeArray"
+            response.error = e.message
+        else
+            response.error = "Network Task failed"
+        end if
+    end try
+    m.top.response = response
+end sub

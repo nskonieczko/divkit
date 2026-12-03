@@ -1,0 +1,68 @@
+function DKNP_Slices(sourceWidth as integer, sourceHeight as integer, width as double, height as double, insets as object, scale as double) as object
+    if sourceWidth <= 0 or sourceHeight <= 0 or width <= 0 or height <= 0 or scale <= 0 then throw { message: "Invalid nine-patch dimensions" }
+    if width <> width or height <> height or scale <> scale then throw { message: "Invalid nine-patch dimensions" }
+    caps = []
+    for each name in ["left", "top", "right", "bottom"]
+        value = DKL_Get(insets, name, 0)
+        if not DKL_IsNumber(value) then throw { message: "Invalid nine-patch inset: " + name }
+        if value < 0 or value <> Int(value) then throw { message: "Invalid nine-patch inset: " + name }
+        caps.Push(DKL_Num(value))
+    end for
+    left = DKL_Min(caps[0], sourceWidth)
+    top = DKL_Min(caps[1], sourceHeight)
+    right = DKL_Min(caps[2], sourceWidth)
+    bottom = DKL_Min(caps[3], sourceHeight)
+    factor = 1#
+    if left + right > 0 then factor = DKL_Min(factor, width / ((left + right) * scale))
+    if top + bottom > 0 then factor = DKL_Min(factor, height / ((top + bottom) * scale))
+    sx = [0, left, sourceWidth - right, sourceWidth]
+    sy = [0, top, sourceHeight - bottom, sourceHeight]
+    dx = [0, left * scale * factor, width - right * scale * factor, width]
+    dy = [0, top * scale * factor, height - bottom * scale * factor, height]
+    result = []
+    for row = 0 to 2
+        for column = 0 to 2
+            sw = sx[column + 1] - sx[column]
+            sh = sy[row + 1] - sy[row]
+            dw = dx[column + 1] - dx[column]
+            dh = dy[row + 1] - dy[row]
+            if sw > 0 and sh > 0 and dw > 0 and dh > 0
+                result.Push({ index: row * 3 + column, sx: sx[column], sy: sy[row], sw: sw, sh: sh, x: dx[column], y: dy[row], width: dw, height: dh })
+            end if
+        end for
+    end for
+    return result
+end function
+
+function DKNP_CreateDirectory() as string
+    fs = CreateObject("roFileSystem")
+    stamp = CreateObject("roDateTime").AsSeconds().ToStr()
+    for attempt = 0 to 31
+        directory = "tmp:/divkit-nine-" + stamp + "-" + Rnd(2147483647).ToStr() + "-" + attempt.ToStr()
+        if fs.CreateDirectory(directory) then return directory
+    end for
+    throw { message: "Cannot allocate nine-patch resources" }
+end function
+
+function DKNP_Cleanup(directory as string) as boolean
+    if directory = "" then return true
+    if not CreateObject("roRegex", "^tmp:/divkit-nine-[0-9]+-[0-9]+-[0-9]+$", "").IsMatch(directory) then throw { message: "Invalid nine-patch resource directory" }
+    fs = CreateObject("roFileSystem")
+    success = true
+    for i = 0 to 8
+        file = directory + "/tile-" + i.ToStr() + ".png"
+        if fs.Exists(file)
+            if not fs.Delete(file) then success = false
+        end if
+    end for
+    if fs.Exists(directory + "/source")
+        if not fs.Delete(directory + "/source") then success = false
+    end if
+    if fs.Exists(directory + "/rounded.png")
+        if not fs.Delete(directory + "/rounded.png") then success = false
+    end if
+    if fs.Exists(directory)
+        if not fs.Delete(directory) then success = false
+    end if
+    return success
+end function

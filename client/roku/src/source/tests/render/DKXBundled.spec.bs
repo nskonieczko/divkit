@@ -1,0 +1,282 @@
+namespace tests
+    @suite("Bundled extension behavior")
+    class DKXBundledTests extends rooibos.BaseTestSuite
+        private r
+        private host
+
+        protected override function beforeEach()
+            m.host = DKXT_Host()
+            m.r = DKV_Create(CreateObject("roSGNode", "Group"), m.host, { scale: 2, animations: false, loadImages: false })
+        end function
+
+        protected override function afterEach()
+            for each path in m.r.nodes
+                DKX_Detach(m.r, m.r.nodes[path])
+            end for
+            DKV_Destroy(m.r)
+        end function
+
+        @describe("Shared extension contracts")
+        @it("prepares nested markdown without mutating runtime text or accumulating ranges")
+        function preparesMarkdown()
+            original = { type: "container", items: [{ type: "text", text: "# Hi **bold**", extensions: [{ id: "markdown" }] }] }
+            prepared = DKX_PrepareDiv(m.r, original)
+            text = prepared.items[0]
+            m.assertEqual(text.text, "Hi bold")
+            m.assertEqual(text.ranges[0], { start: 3, end: 7, font_weight: "bold" })
+            m.assertEqual(text.ranges[1].font_size, 28)
+            m.assertEqual(original.items[0].text, "# Hi **bold**")
+            again = DKX_PrepareDiv(m.r, original)
+            m.assertEqual(again.items[0].ranges.Count(), 2)
+        end function
+
+        @it("parses nested emphasis escaped syntax inline images and link action ranges")
+        function parsesInlineMarkdown()
+            parsed = DKX_Markdown("**A *B*** [go](https://example.com/a_(b)) ![icon](pkg:/images/a.png) \*literal\* &amp;", 14, "0/2")
+            m.assertEqual(parsed.text, "A B go  *literal* &")
+            m.assertEqual(parsed.images.Count(), 1)
+            m.assertEqual(parsed.images[0].start, 7)
+            m.assertEqual(parsed.images[0].url, "pkg:/images/a.png")
+            link = invalid
+            for each range in parsed.ranges
+                if range.actions <> invalid then link = range
+            end for
+            m.assertNotInvalid(link)
+            if link <> invalid
+                m.assertEqual(link.start, 4)
+                m.assertEqual(link["end"], 6)
+                m.assertEqual(link.actions[0].url, "https://example.com/a_(b)")
+                m.assertEqual(link.actions[0].log_id, "0/2_markdown_link_4")
+            end if
+            m.assertEqual(parsed.unsupported, ["italic_font_unavailable"])
+        end function
+
+        @it("keeps fenced code literal and rejects executable URLs without creating actions")
+        function rejectsUnsafeMarkdown()
+            parsed = DKX_Markdown("````" + Chr(10) + "**literal**" + Chr(10) + "````" + Chr(10) + "[bad](javascript:alert(1))")
+            m.assertEqual(parsed.text, "**literal**" + Chr(10) + "bad")
+            m.assertEqual(parsed.ranges.Count(), 1)
+            m.assertEqual(parsed.ranges[0].font_family, "monospace")
+            m.assertEqual(parsed.unsupported, ["unsafe_url"])
+            m.assertEqual(DKX_Markdown("<b>plain</b>").text, "<b>plain</b>")
+        end function
+
+        @it("retains unmatched markers rather than dropping user content")
+        function retainsUnmatchedMarkdown()
+            parsed = DKX_Markdown("unclosed **bold and [link](oops")
+            m.assertEqual(parsed.text, "unclosed **bold and [link](oops")
+            m.assertEqual(parsed.ranges.Count(), 0)
+        end function
+
+        @it("honors disabled extensions and reversibly chooses native theme URLs and previews")
+        function preparesTheme()
+            image = {
+                type: "image", __path: "0", image_url: "light.png", preview: "light-preview"
+                extensions: [{ id: "theme_support", params: { dark_url: "dark.png", dark_preview: "dark-preview" } }]
+            }
+            m.r.options.theme = "dark"
+            dark = DKX_PrepareDiv(m.r, image)
+            m.assertEqual(dark.image_url, "dark.png")
+            m.assertEqual(dark.preview, "dark-preview")
+            m.r.options.theme = "light"
+            m.assertEqual(DKX_PrepareDiv(m.r, image).image_url, "light.png")
+            m.r.options.theme = "dark"
+            image.extensions[0].is_enabled = 0
+            m.assertEqual(DKX_PrepareDiv(m.r, image).image_url, "light.png")
+            text = { type: "text", text: "**literal**", extensions: [{ id: "markdown", is_enabled: 0 }] }
+            m.assertEqual(DKX_PrepareDiv(m.r, text).text, "**literal**")
+        end function
+
+        @it("uses host configured image IDs rather than inventing JSON image extension params")
+        function overridesImages()
+            image = { type: "image", image_url: "base.png", extensions: [{ id: "logo" }] }
+            m.r.options.extensionImages = { logo: "pkg:/images/logo.png" }
+            m.assertEqual(DKX_PrepareDiv(m.r, image).image_url, "pkg:/images/logo.png")
+            m.assertEqual(image.image_url, "base.png")
+        end function
+
+        @it("evaluates theme and gesture params in the owning scope")
+        function scopedParams()
+            m.host.evaluateExtension = DKXT_Evaluate
+            m.r.options.theme = "dark"
+            image = { type: "image", __path: "0/scoped", extensions: [{ id: "theme_support", params: { dark_url: "@{url}" } }] }
+            m.assertEqual(DKX_PrepareDiv(m.r, image).image_url, "0/scoped.png")
+            m.assertEqual(m.host.lastScope, "0/scoped")
+        end function
+
+        @it("reports rounded logical dimensions only after flush and updates on unchanged bindings")
+        function sizeFeedback()
+            m.host.vars.width = 0
+            m.host.vars.height = 0
+            rec = DKXT_Record("0", { type: "separator", extensions: [{ id: "size_provider", params: { width_variable_name: "width", height_variable_name: "height" } }] })
+            rec.w = 101
+            rec.h = 50
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.host.vars.width, 0)
+            m.assertEqual(DKX_Flush(m.r), 2)
+            m.assertEqual(m.host.vars.width, 51)
+            m.assertEqual(m.host.vars.height, 25)
+            rec.w = 120
+            DKX_Sync(m.r, rec)
+            m.assertEqual(DKX_Flush(m.r), 1)
+            m.assertEqual(m.host.vars.width, 60)
+            DKX_Sync(m.r, rec)
+            m.assertEqual(DKX_Flush(m.r), 0)
+        end function
+
+        @it("rejects missing and noninteger variables rather than creating or coercing them")
+        function requiresIntegerSizeVariables()
+            m.host.vars.width = "0"
+            rec = DKXT_Record("0", { type: "separator" })
+            DKX_QueueSize(m.r, rec, { width_variable_name: "width", height_variable_name: "missing" })
+            m.assertEqual(DKX_Flush(m.r), 0)
+            m.assertEqual(m.host.vars.width, "0")
+            m.assertInvalid(m.host.vars.missing)
+            m.assertEqual(m.host.events.Count(), 2)
+        end function
+
+        @it("prevents oscillating layout feedback and permits a fresh external transaction")
+        function boundsFeedback()
+            m.host.vars.width = 0
+            rec = DKXT_Record("0", { type: "separator" })
+            params = { width_variable_name: "width" }
+            rec.w = 100
+            DKX_QueueSize(m.r, rec, params)
+            m.assertEqual(DKX_Flush(m.r), 1)
+            rec.w = 120
+            DKX_QueueSize(m.r, rec, params)
+            m.assertEqual(DKX_Flush(m.r), 1)
+            rec.w = 100
+            DKX_QueueSize(m.r, rec, params)
+            m.assertEqual(DKX_Flush(m.r), 0)
+            m.assertEqual(m.host.vars.width, 60)
+            m.assertEqual(m.host.events[0].data.id, "size_provider")
+            DKX_ResetFeedback(m.r)
+            DKX_QueueSize(m.r, rec, params)
+            m.assertEqual(DKX_Flush(m.r), 1)
+            m.assertEqual(m.host.vars.width, 50)
+        end function
+
+        @it("cancels stale size writes after a stable relayout or extension detach")
+        function cancelsSizeWrites()
+            m.host.vars.width = 0
+            rec = DKXT_Record("0", { type: "separator" })
+            params = { width_variable_name: "width" }
+            DKX_QueueSize(m.r, rec, params)
+            rec.w = 0
+            DKX_QueueSize(m.r, rec, params)
+            m.assertEqual(DKX_Flush(m.r), 0)
+            rec.w = 100
+            DKX_QueueSize(m.r, rec, params)
+            DKX_Detach(m.r, rec)
+            m.assertEqual(DKX_Flush(m.r), 0)
+        end function
+
+        @it("maps remote directions to shared swipe actions on the closest focused ancestor")
+        function remoteGestures()
+            parent = DKXT_Record("0", { type: "container", extensions: [{ id: "gesture", params: { swipe_right: [{ log_id: "swipe", url: "div-action://set_state?state_id=1" }] } }] })
+            child = DKXT_Record("0/0", { type: "text" })
+            child.parentPath = "0"
+            m.r.nodes["0"] = parent
+            m.r.nodes["0/0"] = child
+            m.r.focusPath = "0/0"
+            m.assertFalse(DKX_HandleKey(m.r, "left", true))
+            m.assertFalse(DKX_HandleKey(m.r, "right", false))
+            m.assertFalse(DKX_HandleKey(m.r, "OK", true))
+            m.assertTrue(DKX_HandleKey(m.r, "right", true))
+            m.assertEqual(m.host.calls.Count(), 1)
+            m.assertEqual(m.host.calls[0].path, "0")
+            m.assertEqual(m.host.calls[0].kind, "gesture")
+            m.assertEqual(m.host.calls[0].actions[0].log_id, "swipe")
+            parent.div.extensions[0].is_enabled = false
+            m.assertFalse(DKX_HandleKey(m.r, "right", true))
+        end function
+
+        @it("renders a moving shimmer placeholder and hides it when the real image is loaded")
+        function shimmerLifecycle()
+            m.r.options.animations = true
+            rec = DKXT_Record("0", { type: "image", extensions: [{ id: "shimmer", params: { duration: 2, locations: [0.1, 0.2, 0.9], colors: ["#FF000000", "#FFFFFFFF", "#FF000000"] } }] })
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            layer = rec.dkxShimmer.layer
+            m.assertTrue(layer.getChildCount() > 0)
+            m.assertTrue(layer.visible)
+            first = rec.dkxShimmer.frame.pixels.GetCRC32()
+            DKX_Tick(m.r, 0.8)
+            m.assertNotEqual(rec.dkxShimmer.frame.pixels.GetCRC32(), first)
+            DKX_Sync(m.r, rec)
+            m.assertEqual(rec.dkxShimmer.time, 0.8)
+            rec.ext.loaded = true
+            DKX_Tick(m.r, 0.1)
+            m.assertFalse(layer.visible)
+            DKX_Detach(m.r, rec)
+            m.assertInvalid(layer.getParent())
+        end function
+
+        @it("honors disabled motion while keeping an actual static shimmer placeholder")
+        function staticShimmer()
+            rec = DKXT_Record("0", { type: "image", extensions: [{ id: "shimmer" }] })
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            layer = rec.dkxShimmer.layer
+            before = rec.dkxShimmer.frame.pixels.GetCRC32()
+            DKX_Tick(m.r, 10)
+            m.assertEqual(rec.dkxShimmer.frame.pixels.GetCRC32(), before)
+            m.assertEqual(rec.dkxShimmer.time, 0.0)
+            m.assertTrue(layer.getChildCount() > 0)
+        end function
+
+        @it("explicitly reports unsupported real animation formats and alpha-masked shine")
+        function rejectsUnsupportedEffects()
+            data = { v: "5.0", w: 10, h: 10, fr: 30, ip: 0, op: 30, layers: [{ ty: 5 }] }
+            rec = DKXT_Record("0", { type: "image", extensions: [{ id: "lottie", params: { lottie_json: data } }, { id: "rive" }, { id: "shine" }] })
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.host.events.Count(), 3)
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.host.events.Count(), 3)
+            m.assertEqual(m.host.events[0].name, "extension_unsupported")
+            m.assertEqual(m.host.events[0].data.id, "rive")
+            m.assertTrue(DKX_Supports("lottie"))
+            m.assertFalse(DKX_Supports("shine"))
+            m.assertFalse(DKX_HandleAction(m.r, { type: "extension_action", extension_id: "lottie", payload: { type: "start" } }, "0"))
+            m.assertEqual(m.host.events.Count(), 4)
+        end function
+    end class
+end namespace
+
+function DKXT_Host() as object
+    return {
+        vars: {}, calls: [], events: []
+        setVariable: DKXT_SetVariable, getVariable: DKXT_GetVariable
+        onActions: DKXT_Actions, onViewEvent: DKXT_Event
+    }
+end function
+
+sub DKXT_SetVariable(name as string, value as dynamic)
+    m.vars[name] = value
+end sub
+
+function DKXT_GetVariable(name as string) as dynamic
+    return m.vars[name]
+end function
+
+sub DKXT_Actions(actions as object, path as string, kind as string)
+    m.calls.Push({ actions: actions, path: path, kind: kind })
+end sub
+
+sub DKXT_Event(name as string, path as string, data as dynamic)
+    m.events.Push({ name: name, path: path, data: data })
+end sub
+
+function DKXT_Evaluate(params as object, path as string) as object
+    m.lastScope = path
+    return { dark_url: path + ".png" }
+end function
+
+function DKXT_Record(path as string, div as object) as object
+    rec = {
+        uid: "dkxt" + path, path: path, parentPath: "", div: div, type: DKL_StrField(div, "type")
+        w: 100, h: 40, ext: {}, group: CreateObject("roSGNode", "Group")
+    }
+    return rec
+end function

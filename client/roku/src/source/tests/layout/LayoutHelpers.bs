@@ -1,0 +1,69 @@
+' Shared fixtures for layout specs.
+
+' Deterministic text measurement: 10px per character, 20px per line, wraps by characters.
+function DKLT_FixedText(props as object, maxWidth as dynamic) as object
+    n = Len(props.text)
+    w = n * 10.0
+    lines = 1
+    if maxWidth >= 0 and w > maxWidth and maxWidth > 0
+        perLine = Int(maxWidth / 10)
+        if perLine < 1 then perLine = 1
+        lines = Int((n + perLine - 1) / perLine)
+        w = perLine * 10.0
+    end if
+    if props.maxLines <> invalid and props.maxLines > 0 and lines > props.maxLines then lines = props.maxLines
+    return { width: w, height: lines * 20.0, lines: lines }
+end function
+
+function DKLT_Ctx(options = invalid as dynamic) as object
+    opts = { scale: 1.0, measureText: DKLT_FixedText }
+    if options <> invalid
+        for each k in options
+            opts[k] = options[k]
+        end for
+    end if
+    return DKL_NewContext(opts)
+end function
+
+function DKLT_Fixed(v as dynamic) as object
+    return { type: "fixed", value: v }
+end function
+
+function DKLT_Match(weight = invalid as dynamic) as object
+    s = { type: "match_parent" }
+    if weight <> invalid then s.weight = weight
+    return s
+end function
+
+function DKLT_Wrap() as object
+    return { type: "wrap_content" }
+end function
+
+function DKLT_Box(w as dynamic, h as dynamic, extra = invalid as dynamic) as object
+    d = { type: "separator", width: w, height: h, delimiter_style: { color: "#00000000" } }
+    if extra <> invalid
+        for each k in extra
+            d[k] = extra[k]
+        end for
+    end if
+    return d
+end function
+
+function DKLT_Container(items as object, extra = invalid as dynamic) as object
+    d = { type: "container", items: items }
+    if extra <> invalid
+        for each k in extra
+            d[k] = extra[k]
+        end for
+    end if
+    return d
+end function
+
+' Absolute rect of a child chain: indexes into children at each level.
+function DKLT_Child(node as object, indexes as object) as object
+    n = node
+    for each i in indexes
+        n = n.children[i]
+    end for
+    return n
+end function

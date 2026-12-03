@@ -1,0 +1,227 @@
+' Built-in function registry and overload matching (port of web expressions/funcs/funcs.ts).
+' The registry is built lazily once and kept in the global AA under `__dke_registry`
+' (documented exception to the no-`m`-globals rule: it is immutable after construction).
+
+function DKE_Registry() as object
+    g = GetGlobalAA()
+    reg = g.__dke_registry
+    if reg = invalid
+        reg = {
+            funcs: DK_Dict(),
+            funcByArgs: DK_Dict(),
+            methods: DK_Dict(),
+            methodByArgs: DK_Dict()
+        }
+        g.__dke_registry = reg
+        DKE_RegisterStd(reg)
+        DKE_RegisterMath(reg)
+        DKE_RegisterColors(reg)
+        DKE_RegisterTrig(reg)
+        DKE_RegisterInterval(reg)
+        DKE_RegisterStrings(reg)
+        DKE_RegisterArray(reg)
+        DKE_RegisterDict(reg)
+        DKE_RegisterDatetime(reg)
+        DKE_RegisterStored(reg)
+    end if
+    return reg
+end function
+
+' Arg specs are type names; a trailing "..." marks a vararg (e.g. "integer...").
+function DKE_MakeDef(name as string, argSpecs as object, cb as function) as object
+    args = []
+    for each spec in argSpecs
+        if Right(spec, 3) = "..."
+            args.Push({ type: Left(spec, Len(spec) - 3), isVararg: true })
+        else
+            args.Push({ type: spec })
+        end if
+    end for
+    return { name: "", args: args, cb: cb }
+end function
+
+function DKE_DefKey(name as string, def as object) as string
+    parts = []
+    for each a in def.args
+        parts.Push(a.type)
+    end for
+    return name + ":" + parts.Join("#")
+end function
+
+sub DKE_RegFunc(reg as object, name as string, argSpecs as object, cb as function)
+    def = DKE_MakeDef(name, argSpecs, cb)
+    list = reg.funcs[name]
+    if list = invalid
+        list = []
+        reg.funcs[name] = list
+    end if
+    list.Push(def)
+    reg.funcByArgs[DKE_DefKey(name, def)] = def
+end sub
+
+sub DKE_RegMethod(reg as object, name as string, argSpecs as object, cb as function)
+    def = DKE_MakeDef(name, argSpecs, cb)
+    list = reg.methods[name]
+    if list = invalid
+        list = []
+        reg.methods[name] = list
+    end if
+    list.Push(def)
+    reg.methodByArgs[DKE_DefKey(name, def)] = def
+end sub
+
+sub DKE_RegBoth(reg as object, name as string, argSpecs as object, cb as function)
+    DKE_RegFunc(reg, name, argSpecs, cb)
+    DKE_RegMethod(reg, name, argSpecs, cb)
+end sub
+
+function DKE_IsVarargArg(a as object) as boolean
+    v = a.isVararg
+    return v <> invalid and v = true
+end function
+
+function DKE_MatchArgs(def as object, args as object, hasOverloads as boolean) as object
+    defArgs = def.args
+    minArgs = defArgs.Count()
+    unlimited = minArgs > 0 and DKE_IsVarargArg(defArgs[minArgs - 1])
+    n = args.Count()
+    if n < minArgs then return { type: "few", def: def, hasOverloads: hasOverloads }
+    if not unlimited and n > minArgs then return { type: "many", def: def, hasOverloads: hasOverloads }
+    conversions = 0
+    for i = 0 to n - 1
+        if i >= minArgs
+            expected = defArgs[minArgs - 1].type
+        else
+            expected = defArgs[i].type
+        end if
+        found = args[i].t
+        if expected = "number" and found = "integer"
+            conversions = conversions + 1
+        else if expected <> found
+            return { type: "mismatch", def: def, hasOverloads: hasOverloads }
+        end if
+    end for
+    return { type: "match", conversions: conversions }
+end function
+
+' Returns { type: "match", func, conversions } or an error { type: few|many|mismatch|missing, ... }.
+function DKE_FindBestMatched(list as dynamic, args as object) as object
+    if list = invalid then return { type: "missing" }
+    firstError = invalid
+    best = invalid
+    hasOverloads = list.Count() > 1
+    for each def in list
+        m = DKE_MatchArgs(def, args, hasOverloads)
+        if m.type = "match"
+            if best = invalid or best.conversions > m.conversions
+                best = { type: "match", func: def, conversions: m.conversions }
+            end if
+        else if firstError = invalid
+            firstError = m
+        end if
+    end for
+    if best <> invalid then return best
+    if firstError <> invalid then return firstError
+    return { type: "missing" }
+end function
+
+function DKE_ConvertArgs(def as object, args as object) as object
+    out = []
+    defArgs = def.args
+    n = defArgs.Count()
+    for i = 0 to args.Count() - 1
+        if i >= n
+            expected = defArgs[n - 1].type
+        else
+            expected = defArgs[i].type
+        end if
+        a = args[i]
+        if expected = "number" and a.t = "integer"
+            out.Push(DKE_Num(a.v))
+        else
+            out.Push(a)
+        end if
+    end for
+    return out
+end function
+
+' logFunctionMatchError: throws the formatted error (outer mode throws the bare details).
+sub DKE_ThrowMatchError(funcName as string, args as object, findRes as object, isOuter = false as boolean)
+    argsType = DKE_ArgsTypes(args)
+    prefix = funcName + "(" + DKE_ArgsToStr(args) + ")"
+    t = findRes.type
+    details = ""
+    if t = "few" and args.Count() = 0 and findRes.hasOverloads
+        details = "Function requires non empty argument list."
+    else if t = "many" or t = "few" or t = "mismatch"
+        if findRes.hasOverloads
+            details = "Function has no matching overload for given argument types: " + argsType + "."
+        else if t = "many" or t = "few"
+            defArgs = findRes.def.args
+            hasVararg = false
+            for each a in defArgs
+                if DKE_IsVarargArg(a) then hasVararg = true
+            end for
+            if hasVararg
+                details = "At least " + defArgs.Count().ToStr() + " argument(s) expected."
+            else
+                details = "Exactly " + defArgs.Count().ToStr() + " argument(s) expected."
+            end if
+        else
+            expectedTypes = []
+            for each a in findRes.def.args
+                expectedTypes.Push(DKE_TypeToString(a.type))
+            end for
+            details = "Invalid argument type: expected " + expectedTypes.Join(", ") + ", got " + argsType + "."
+        end if
+    else
+        details = "Unknown function name: " + funcName + "."
+    end if
+    if isOuter then throw DKE_Error(details)
+    throw DKE_FuncError(prefix, details)
+end sub
+
+' Invokes a built-in (has cb) or a user-defined function descriptor.
+function DKE_InvokeDef(ec as object, def as object, args as object) as object
+    if def.cb <> invalid
+        cb = def.cb
+        ec.currentDef = def
+        return cb(ec, args)
+    end if
+    return DKE_InvokeCustom(ec, def, args)
+end function
+
+' Custom (user-defined) function call (port of customFuncs.ts customFunctionWrap.cb).
+function DKE_InvokeCustom(ec as object, def as object, args as object) as object
+    ast = DKE_ParseCached(def.body)
+    vars = DK_Dict()
+    for i = 0 to args.Count() - 1
+        a = args[i]
+        if a.t = "function" then throw DKE_Error("Incorrect argument type: function")
+        name = ""
+        if def.argNames <> invalid
+            name = def.argNames[i]
+        else if def.args[i].name <> invalid
+            name = def.args[i].name
+        end if
+        vars[name] = a
+    end for
+    inner = {
+        user: ec.user,
+        vars: vars,
+        custom: ec.custom,
+        store: ec.store,
+        weekStartDay: ec.weekStartDay,
+        warnings: []
+    }
+    res = DKE_EvaluateWith(inner, ast)
+    for each w in res.warnings
+        ec.warnings.Push(w)
+    end for
+    result = res.result
+    if result.t = "error" then throw DKE_Error(result.v)
+    returnType = def.returnType
+    if returnType = invalid then returnType = def.return_type
+    if result.t <> returnType then throw DKE_Error("Incorrect function return_type")
+    return result
+end function

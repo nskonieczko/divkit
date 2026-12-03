@@ -1,0 +1,237 @@
+namespace tests
+    @suite("Lottie loading and assets")
+    class DKXLottieAssetsTests extends rooibos.BaseTestSuite
+        private r
+        private host
+
+        protected override function beforeEach()
+            m.host = DKXT_Host()
+            m.host.requests = []
+            m.host.loadExtensionJson = DKXAT_Load
+            m.r = DKV_Create(CreateObject("roSGNode", "Group"), m.host, { scale: 1, animations: true, loadImages: false })
+            m.host.renderer = m.r
+        end function
+
+        protected override function afterEach()
+            for each path in m.r.nodes
+                DKX_Detach(m.r, m.r.nodes[path])
+            end for
+            DKV_Destroy(m.r)
+        end function
+
+        @describe("Asynchronous transport and real asset nodes")
+        @it("deduplicates remote loads and paints all still-current subscribers on completion")
+        function sharedLoad()
+            first = DKXAT_UrlRecord("0", "https://example.com/a.json")
+            second = DKXAT_UrlRecord("1", "https://example.com/a.json")
+            m.r.nodes["0"] = first
+            m.r.nodes["1"] = second
+            DKX_Sync(m.r, first)
+            DKX_Sync(m.r, second)
+            DKX_Sync(m.r, first)
+            m.assertEqual(m.host.requests.Count(), 1)
+            m.assertInvalid(first.dkxLottie)
+            m.assertTrue(DKX_JsonLoaded(m.r, "https://example.com/a.json", FormatJson(DKXLT_Composition()), ""))
+            m.assertNotInvalid(first.dkxLottie)
+            m.assertNotInvalid(second.dkxLottie)
+            m.assertTrue(first.dkxLottie.layer.getChildCount() > 0)
+            m.assertFalse(DKX_JsonLoaded(m.r, "https://example.com/a.json", "{}", ""))
+        end function
+
+        @it("installs pending cache state before a synchronous host override completes")
+        function synchronousLoad()
+            m.host.loadExtensionJson = DKXAT_LoadSync
+            rec = DKXAT_UrlRecord("0", "https://example.com/a.json")
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            m.assertTrue(m.host.sawPending)
+            m.assertEqual(m.host.requests.Count(), 1)
+            m.assertNotInvalid(rec.dkxLottie)
+            m.assertEqual(rec.group.getChildCount(), 1)
+        end function
+
+        @it("ignores stale detached and unsolicited completions without losing shared cache data")
+        function staleLoads()
+            rec = DKXAT_UrlRecord("0", "https://example.com/old.json")
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            rec.div.extensions[0].params.lottie_url = "https://example.com/new.json"
+            DKX_Sync(m.r, rec)
+            m.assertTrue(DKX_JsonLoaded(m.r, "https://example.com/old.json", DKXLT_Composition(), invalid))
+            m.assertInvalid(rec.dkxLottie)
+            DKX_Detach(m.r, rec)
+            m.assertTrue(DKX_JsonLoaded(m.r, "https://example.com/new.json", DKXLT_Composition(), invalid))
+            m.assertInvalid(rec.dkxLottie)
+            m.assertFalse(DKX_JsonLoaded(m.r, "https://example.com/unsolicited.json", DKXLT_Composition(), invalid))
+        end function
+
+        @it("reports transport parse and unsupported-document failures without retry loops")
+        function loadFailures()
+            rec = DKXAT_UrlRecord("0", "https://example.com/a.json")
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            m.assertTrue(DKX_JsonLoaded(m.r, "https://example.com/a.json", "not-json", ""))
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.host.requests.Count(), 1)
+            m.assertInvalid(rec.dkxLottie)
+            m.assertEqual(m.host.events.Count(), 1)
+            rec.div.extensions[0].params.lottie_url = "https://example.com/b.json"
+            DKX_Sync(m.r, rec)
+            m.assertTrue(DKX_JsonLoaded(m.r, "https://example.com/b.json", "", "HTTP 503"))
+            m.assertEqual(m.host.events.Count(), 2)
+            rec.div.extensions[0].params.lottie_url = "https://example.com/c.json"
+            DKX_Sync(m.r, rec)
+            invalidData = DKXLT_Composition()
+            invalidData.layers[0].ty = 5
+            m.assertTrue(DKX_JsonLoaded(m.r, "https://example.com/c.json", invalidData, ""))
+            m.assertEqual(m.host.events.Count(), 3)
+            m.assertInvalid(rec.dkxLottie)
+        end function
+
+        @it("handles an explicitly rejected host request as an error rather than hanging pending")
+        function rejectedLoad()
+            m.host.loadExtensionJson = DKXAT_Reject
+            rec = DKXAT_UrlRecord("0", "https://example.com/a.json")
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.r.dkxJsonCache["https://example.com/a.json"].status, "error")
+            m.assertEqual(m.host.events.Count(), 1)
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.host.events.Count(), 1)
+        end function
+
+        @it("resolves exported image paths against the JSON directory and handles package and root paths")
+        function assetUris()
+            m.assertEqual(DKX_LResolveUrl("https://example.com/a/b/anim.json?token=1", "../images/logo.png"), "https://example.com/a/images/logo.png")
+            m.assertEqual(DKX_LResolveUrl("https://example.com/a/b/anim.json", "/images/logo.png"), "https://example.com/images/logo.png")
+            m.assertEqual(DKX_LResolveUrl("", "images/logo.png"), "pkg:/images/logo.png")
+            m.assertEqual(DKX_LResolveUrl("pkg:/animations/a.json", "../images/logo.png"), "pkg:/images/logo.png")
+            m.assertEqual(DKX_LResolveUrl("https://example.com/a.json", "//cdn.example.com/a.png"), "https://cdn.example.com/a.png")
+        end function
+
+        @it("renders nested precomposition image layers and reuses actual Poster nodes while advancing")
+        function nestedImageLayers()
+            data = DKXAT_Precomp()
+            m.assertEqual(DKX_LDecode(data).errors, [])
+            rec = DKXLT_Record(data, { lottie_url: "https://example.com/animations/a.json" })
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            m.assertNotInvalid(rec.dkxLottie)
+            state = rec.dkxLottie
+            image = state.imageNodes["/0/0"]
+            m.assertNotInvalid(image)
+            m.assertEqual(image.uri, "https://example.com/animations/photo.png")
+            m.assertTrue(Abs(image.poster.width - 4) < 0.001)
+            m.assertTrue(Abs(image.poster.height - 6) < 0.001)
+            poster = image.poster
+            parent = image.outer.getParent()
+            m.assertTrue(Abs(image.outer.translation[0] - 3) < 0.001)
+            DKX_Tick(m.r, 0.5)
+            m.assertTrue(state.imageNodes["/0/0"].poster.isSameNode(poster))
+            m.assertFalse(image.outer.getParent().isSameNode(parent))
+            m.assertTrue(Abs(image.outer.translation[0] - 8) < 0.001)
+        end function
+
+        @it("renders and advances nested precomposition shape pixels in their local frame")
+        function nestedShapeLayers()
+            data = DKXAT_Precomp()
+            data.assets[0].layers = DKXLT_Composition().layers
+            rec = DKXLT_Record(data, {})
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            inner = rec.dkxLottie.layer.getChild(0).getChild(0)
+            m.assertTrue(inner.getChildCount() > 0)
+            x = inner.getChild(0).translation[0]
+            DKX_Tick(m.r, 0.1)
+            inner = rec.dkxLottie.layer.getChild(0).getChild(0)
+            m.assertTrue(inner.getChild(0).translation[0] > x)
+        end function
+
+        @it("rejects cyclic precompositions missing references and unsupported features inside nested assets")
+        function recursiveValidation()
+            data = DKXAT_Precomp()
+            data.assets[0].layers = [{ ty: 0, refId: "comp", w: 20, h: 20 }]
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+            data.assets[0].layers = [{ ty: 2, refId: "missing" }]
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+            data.assets[0].layers = [{ ty: 2, refId: "photo", masksProperties: [{}] }]
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+        end function
+
+        @it("bounds deeply nested exported precompositions before rendering")
+        function depthLimit()
+            data = DKXAT_Precomp()
+            data.layers[0].refId = "comp0"
+            data.assets = []
+            for i = 0 to 10
+                layer = { ty: 0, refId: "comp" + (i + 1).ToStr(), w: 20, h: 20 }
+                if i = 10 then layer = { ty: 1, sw: 10, sh: 10, sc: "#FFFFFF" }
+                data.assets.Push({ id: "comp" + i.ToStr(), layers: [layer] })
+            end for
+            decoded = DKX_LDecode(data)
+            found = false
+            for each reason in decoded.errors
+                if Instr(1, reason, "nesting exceeds") > 0 then found = true
+            end for
+            m.assertTrue(found)
+        end function
+
+        @it("represents a full affine image transform including shear and reflections with native groups")
+        function affineImageTransforms()
+            outer = CreateObject("roSGNode", "Group")
+            inner = CreateObject("roSGNode", "Group")
+            for each matrix in [[1.2, 0.5, 0.7, 1.3, 10, 20], [-1, 0.2, 0.4, 2, 3, 4], [0, 0, 0, 0, 2, 3]]
+                DKX_LSetAffine(outer, inner, matrix)
+                reconstructed = DKXAT_Affine(outer, inner)
+                for i = 0 to 5
+                    m.assertTrue(Abs(reconstructed[i] - matrix[i]) < 0.00001)
+                end for
+            end for
+        end function
+    end class
+end namespace
+
+function DKXAT_Load(url as string, path as string) as boolean
+    m.requests.Push({ url: url, path: path })
+    return true
+end function
+
+function DKXAT_LoadSync(url as string, path as string) as boolean
+    m.requests.Push({ url: url, path: path })
+    m.sawPending = m.renderer.dkxJsonCache[url].status = "loading"
+    DKX_JsonLoaded(m.renderer, url, DKXLT_Composition(), "")
+    return true
+end function
+
+function DKXAT_Reject(url as string, path as string) as boolean
+    return false
+end function
+
+function DKXAT_UrlRecord(path as string, url as string) as object
+    rec = DKXLT_Record(DKXLT_Composition(), {})
+    rec.path = path
+    rec.uid = "json_" + path
+    rec.div.extensions[0].params = { lottie_url: url }
+    return rec
+end function
+
+function DKXAT_Precomp() as object
+    return {
+        v: "5.7.4", w: 100, h: 40, fr: 30, ip: 0, op: 30
+        layers: [{ ty: 0, refId: "comp", w: 20, h: 20, ip: 0, op: 30, ks: { p: { k: [10, 0] } } }]
+        assets: [
+            { id: "comp", layers: [{ ty: 2, refId: "photo", ip: 0, op: 30, ks: { p: { a: 1, k: [{ t: 0, s: [3, 4], e: [13, 4] }, { t: 30, s: [13, 4] }] } } }] }
+            { id: "photo", w: 4, h: 6, u: "images/", p: "../photo.png" }
+        ]
+    }
+end function
+
+function DKXAT_Affine(outer as object, inner as object) as object
+    phi = -outer.rotation
+    theta = -inner.rotation
+    sx = outer.scale[0]
+    sy = outer.scale[1]
+    first = [Cos(phi) * sx, Sin(phi) * sx, -Sin(phi) * sy, Cos(phi) * sy, outer.translation[0], outer.translation[1]]
+    second = [Cos(theta), Sin(theta), -Sin(theta), Cos(theta), 0, 0]
+    return DKX_LMultiply(first, second)
+end function

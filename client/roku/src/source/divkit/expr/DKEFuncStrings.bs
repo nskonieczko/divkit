@@ -1,0 +1,257 @@
+' String and stored-value functions (port of funcs/strings.ts and funcs/stored.ts).
+
+sub DKE_RegisterStrings(reg as object)
+    DKE_RegFunc(reg, "len", ["string"], DKE_FnLen)
+    DKE_RegFunc(reg, "contains", ["string", "string"], DKE_FnContains)
+    DKE_RegFunc(reg, "substring", ["string", "integer", "integer"], DKE_FnSubstring)
+    DKE_RegFunc(reg, "replaceAll", ["string", "string", "string"], DKE_FnReplaceAll)
+    DKE_RegFunc(reg, "index", ["string", "string"], DKE_FnIndex)
+    DKE_RegFunc(reg, "lastIndex", ["string", "string"], DKE_FnLastIndex)
+    DKE_RegFunc(reg, "trim", ["string"], DKE_FnTrim)
+    DKE_RegFunc(reg, "trimLeft", ["string"], DKE_FnTrimLeft)
+    DKE_RegFunc(reg, "trimRight", ["string"], DKE_FnTrimRight)
+    DKE_RegFunc(reg, "toUpperCase", ["string"], DKE_FnToUpperCase)
+    DKE_RegFunc(reg, "toLowerCase", ["string"], DKE_FnToLowerCase)
+    DKE_RegFunc(reg, "padStart", ["string", "integer", "string"], DKE_FnPadStart)
+    DKE_RegFunc(reg, "padStart", ["integer", "integer", "string"], DKE_FnPadStart)
+    DKE_RegFunc(reg, "padEnd", ["string", "integer", "string"], DKE_FnPadEnd)
+    DKE_RegFunc(reg, "padEnd", ["integer", "integer", "string"], DKE_FnPadEnd)
+    DKE_RegFunc(reg, "testRegex", ["string", "string"], DKE_FnTestRegex)
+    DKE_RegFunc(reg, "encodeRegex", ["string"], DKE_FnEncodeRegex)
+end sub
+
+function DKE_FnLen(ec as object, args as object) as object
+    return DKE_Int(Len(args[0].v))
+end function
+
+' JS String#indexOf (0-based; -1 when missing).
+function DKE_IndexOf(s as string, what as string, from = 0 as integer) as integer
+    if what = "" then
+        if from > Len(s) then return Len(s)
+        return from
+    end if
+    found = Instr(from + 1, s, what)
+    return found - 1
+end function
+
+function DKE_LastIndexOf(s as string, what as string) as integer
+    if what = "" then return Len(s)
+    last = -1
+    found = Instr(1, s, what)
+    while found > 0
+        last = found - 1
+        found = Instr(found + 1, s, what)
+    end while
+    return last
+end function
+
+function DKE_FnContains(ec as object, args as object) as object
+    return DKE_Bool(DKE_IndexOf(args[0].v, args[1].v) >= 0)
+end function
+
+function DKE_FnSubstring(ec as object, args as object) as object
+    s = args[0].v
+    st& = args[1].v
+    en& = args[2].v
+    if en& < st& then throw DKE_Error("Indexes should be in ascending order.")
+    n = Len(s)
+    if st& < 0 or st& > n or en& < 0 or en& > n then throw DKE_Error("Indexes are out of bounds.")
+    start% = st&
+    count% = en& - st&
+    return DKE_Str(Mid(s, start% + 1, count%))
+end function
+
+' Expands a JS String#replace replacement pattern for a literal match.
+function DKE_ExpandReplacement(rep as string, match as string, before as string, after as string) as string
+    if rep.Instr("$") < 0 then return rep
+    out = ""
+    n = Len(rep)
+    i = 1
+    while i <= n
+        ch = Mid(rep, i, 1)
+        if ch = "$" and i < n
+            nx = Mid(rep, i + 1, 1)
+            if nx = "$"
+                out = out + "$"
+                i = i + 2
+            else if nx = "&"
+                out = out + match
+                i = i + 2
+            else if nx = "`"
+                out = out + before
+                i = i + 2
+            else if nx = "'"
+                out = out + after
+                i = i + 2
+            else
+                out = out + ch
+                i = i + 1
+            end if
+        else
+            out = out + ch
+            i = i + 1
+        end if
+    end while
+    return out
+end function
+
+function DKE_FnReplaceAll(ec as object, args as object) as object
+    s = args[0].v
+    what = args[1].v
+    rep = args[2].v
+    if what = "" then return DKE_Str(s)
+    out = ""
+    wl = Len(what)
+    prev = 0
+    idx = DKE_IndexOf(s, what, 0)
+    while idx >= 0
+        out = out + Mid(s, prev + 1, idx - prev)
+        out = out + DKE_ExpandReplacement(rep, what, Left(s, idx), Mid(s, idx + wl + 1))
+        prev = idx + wl
+        idx = DKE_IndexOf(s, what, prev)
+    end while
+    out = out + Mid(s, prev + 1)
+    return DKE_Str(out)
+end function
+
+function DKE_FnIndex(ec as object, args as object) as object
+    return DKE_Int(DKE_IndexOf(args[0].v, args[1].v))
+end function
+
+function DKE_FnLastIndex(ec as object, args as object) as object
+    return DKE_Int(DKE_LastIndexOf(args[0].v, args[1].v))
+end function
+
+function DKE_FnTrim(ec as object, args as object) as object
+    return DKE_Str(DKE_JsTrim(args[0].v))
+end function
+
+function DKE_FnTrimLeft(ec as object, args as object) as object
+    return DKE_Str(DKE_JsTrim(args[0].v, true, false))
+end function
+
+function DKE_FnTrimRight(ec as object, args as object) as object
+    return DKE_Str(DKE_JsTrim(args[0].v, false, true))
+end function
+
+function DKE_FnToUpperCase(ec as object, args as object) as object
+    return DKE_Str(UCase(args[0].v))
+end function
+
+function DKE_FnToLowerCase(ec as object, args as object) as object
+    return DKE_Str(LCase(args[0].v))
+end function
+
+function DKE_CalcPad(ec as object, args as object) as string
+    pad = args[2].v
+    if pad = ""
+        ec.warnings.Push("String for padding is empty.")
+        return ""
+    end if
+    str = DKE_ValToString(args[0], false)
+    target& = args[1].v
+    strLen = Len(str)
+    part = ""
+    while Len(part) + strLen < target&
+        part = part + pad
+    end while
+    if Len(part) > 0 and Len(part) + strLen > target&
+        keep% = target& - strLen
+        part = Left(part, keep%)
+    end if
+    return part
+end function
+
+function DKE_FnPadStart(ec as object, args as object) as object
+    prefix = DKE_CalcPad(ec, args)
+    return DKE_Str(prefix + DKE_ValToString(args[0], false))
+end function
+
+function DKE_FnPadEnd(ec as object, args as object) as object
+    suffix = DKE_CalcPad(ec, args)
+    return DKE_Str(DKE_ValToString(args[0], false) + suffix)
+end function
+
+function DKE_FnTestRegex(ec as object, args as object) as object
+    rx = invalid
+    try
+        rx = CreateObject("roRegex", args[1].v, "")
+    catch e
+        rx = invalid
+    end try
+    if type(rx) <> "roRegex" then throw DKE_Error("Invalid regular expression.")
+    return DKE_Bool(rx.IsMatch(args[0].v))
+end function
+
+function DKE_FnEncodeRegex(ec as object, args as object) as object
+    s = args[0].v
+    special = ".*+?^${}()|[]\"
+    out = ""
+    for i = 1 to Len(s)
+        ch = Mid(s, i, 1)
+        if special.Instr(ch) >= 0 then out = out + "\"
+        out = out + ch
+    end for
+    return DKE_Str(out)
+end function
+
+' ---------------------------------------------------------------- stored values
+
+sub DKE_RegisterStored(reg as object)
+    DKE_RegStored(reg, "getStoredIntegerValue", "integer", [["string", "integer"], ["string", "string", "integer"]])
+    DKE_RegStored(reg, "getStoredNumberValue", "number", [["string", "number"], ["string", "string", "number"]])
+    DKE_RegStored(reg, "getStoredStringValue", "string", [["string", "string"], ["string", "string", "string"]])
+    DKE_RegStored(reg, "getStoredUrlValue", "url", [["string", "url"], ["string", "string", "url"], ["string", "string"], ["string", "string", "string"]])
+    DKE_RegStored(reg, "getStoredColorValue", "color", [["string", "color"], ["string", "string", "color"], ["string", "string"], ["string", "string", "string"]])
+    DKE_RegStored(reg, "getStoredBooleanValue", "boolean", [["string", "boolean"], ["string", "string", "boolean"]])
+    DKE_RegStored(reg, "getStoredArrayValue", "array", [["string"], ["string", "string"]])
+    DKE_RegStored(reg, "getStoredDictValue", "dict", [["string"], ["string", "string"]])
+end sub
+
+sub DKE_RegStored(reg as object, name as string, evalType as string, sigs as object)
+    for each sig in sigs
+        DKE_RegFunc(reg, name, sig, DKE_FnGetStored)
+        reg.funcs[name].Peek().storedType = evalType
+    end for
+end sub
+
+function DKE_FnGetStored(ec as object, args as object) as object
+    name = args[0].v
+    evalType = ec.currentDef.storedType
+    isComplex = evalType = "dict" or evalType = "array"
+    fallback = invalid
+    scope = invalid
+    if isComplex
+        if args.Count() > 1 then scope = args[1]
+    else if args.Count() > 2
+        scope = args[1]
+        fallback = args[2]
+    else
+        fallback = args[1]
+    end if
+
+    store = ec.store
+    if store = invalid
+        if fallback = invalid then throw DKE_Error("Missing value.")
+        return DKE_Val(evalType, fallback.v)
+    end if
+
+    scopeStr = invalid
+    if scope <> invalid
+        if scope.v = "global" or scope.v = "card"
+            scopeStr = scope.v
+        else
+            throw DKE_Error("Incorrect scope value")
+        end if
+    end if
+
+    val = store.get(name, evalType, scopeStr)
+    if val = invalid
+        if fallback = invalid then throw DKE_Error("Missing value.")
+        if evalType = "url" then DKE_CheckUrl(fallback.v)
+        return DKE_Val(evalType, fallback.v)
+    else if evalType = "url"
+        DKE_CheckUrl(val)
+    end if
+    return DKE_ConvertJsValue(val, evalType)
+end function

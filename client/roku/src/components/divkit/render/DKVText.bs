@@ -1,0 +1,661 @@
+' DivKit SceneGraph renderer: text (div-text) and font handling.
+
+' Returns a pkg font uri for a family / weight from options.fonts or "" for the system font.
+' options.fonts = { "<family>": "pkg:/fonts/x.ttf" | { light, regular, medium, bold }, default: ... }
+function DKV_FontUri(fonts as dynamic, family as string, weight as string) as string
+    if type(fonts) <> "roAssociativeArray" then return ""
+    entry = invalid
+    if family <> "" then entry = fonts[family]
+    if entry = invalid then entry = fonts["default"]
+    if DKL_IsString(entry) then return entry
+    if DKL_IsAA(entry)
+        u = entry[weight]
+        if u = invalid and weight = "light" then u = entry["regular"]
+        if u = invalid and weight = "medium" then u = entry["bold"]
+        if u = invalid then u = entry["regular"]
+        if DKL_IsString(u) then return u
+    end if
+    return ""
+end function
+
+function DKV_SystemFont(weight as string) as string
+    if weight = "bold" or weight = "medium" then return "font:MediumBoldSystemFont"
+    return "font:MediumSystemFont"
+end function
+
+sub DKV_ApplyFont(label as object, fonts as dynamic, weight as string, family as string, size as dynamic)
+    sz = DKL_Round(size)
+    if sz < 1 then sz = 1
+    uri = DKV_FontUri(fonts, family, weight)
+    if uri <> ""
+        f = CreateObject("roSGNode", "Font")
+        f.uri = uri
+        f.size = sz
+        label.font = f
+    else
+        if not label.hasField("font") then return
+        label.font = DKV_SystemFont(weight)
+        if label.font <> invalid then label.font.size = sz
+    end if
+end sub
+
+' ctx.measureText implementation backed by a SceneGraph Label (called with m = layout ctx).
+function DKV_MeasureText(props as object, maxWidth as dynamic) as object
+    r = { measureLabel: m.dkvLabel, textCache: m.dkvCache, options: { fonts: m.dkvFonts, scale: m.scale, fontScale: m.fontScale } }
+    if r.options.scale = invalid then r.options.scale = 1
+    if r.options.fontScale = invalid then r.options.fontScale = 1
+    div = DKL_Get(props, "sourceDiv", {})
+    flow = DKV_TextFlow(r, props, div, maxWidth, -1)
+    metrics = DKV_LineMetrics(r, props)
+    return { width: Int(flow.width + 0.999), height: flow.height, lines: flow.lines.Count(), lineHeight: metrics.lineHeight, glyphHeight: metrics.glyphHeight }
+end function
+
+' Plain measurement helper with the renderer's label.
+function DKV_TextWidth(r as object, text as string, style as object) as dynamic
+    width = DKV_GlyphMetrics(r, text, style).width
+    spacing = DKL_Num(style.letterSpacing, 0)
+    if spacing <> 0 then width = width + DKV_TextClusters(text).Count() * spacing
+    return width
+end function
+
+function DKV_LineMetrics(r as object, style as object) as object
+    h = DKV_GlyphMetrics(r, "Ag", style).height
+    pitch = DKL_Num(style.lineHeight, 0)
+    if pitch <= 0 then pitch = DKL_Max(h, style.fontSize * 1.2)
+    return { lineHeight: pitch, glyphHeight: h }
+end function
+
+function DKV_GlyphMetrics(r as object, text as string, style as object) as object
+    key = "glyph:" + FormatJson([text, style.fontSize, style.fontWeight, style.fontFamily])
+    if r.textCache <> invalid and r.textCache[key] <> invalid then return r.textCache[key]
+    label = r.measureLabel
+    DKV_ApplyFont(label, r.options.fonts, DKL_StrField(style, "fontWeight", "regular"), DKL_StrField(style, "fontFamily"), style.fontSize)
+    label.lineSpacing = 0
+    label.maxLines = 0
+    label.wrap = false
+    label.width = 0
+    label.height = 0
+    label.text = text
+    bounds = label.boundingRect()
+    result = { width: bounds.width, height: bounds.height }
+    if result.height <= 0 then result.height = style.fontSize
+    if text = "" then result.width = 0
+    if r.textCache <> invalid then r.textCache[key] = result
+    return result
+end function
+
+function DKV_HorizAlign(r as object, v as dynamic) as string
+    if v = "center" then return "center"
+    rtl = r.options.rtl
+    if v = "right" or (v = "end" and not rtl) or (v = "start" and rtl) then return "right"
+    if v = "left" or v = "start" or v = "end" then return "left"
+    if rtl then return "right"
+    return "left"
+end function
+
+function DKV_VertAlign(v as dynamic) as string
+    if v = "center" then return "center"
+    if v = "bottom" then return "bottom"
+    return "top"
+end function
+
+' Creates or updates a Label for a text style inside a box.
+sub DKV_SetupLabel(r as object, label as object, style as object, text as string, x as dynamic, y as dynamic, w as dynamic, h as dynamic, color as dynamic, hAlign as string, vAlign as string)
+    metrics = DKV_LineMetrics(r, style)
+    lead = DKL_Max(0, metrics.lineHeight - metrics.glyphHeight)
+    DKV_ApplyFont(label, r.options.fonts, style.fontWeight, style.fontFamily, style.fontSize)
+    label.text = text
+    label.color = DKV_Color(color, "#FF000000")
+    label.translation = [DKL_Round(x), DKL_Round(y + lead / 2.0)]
+    label.width = DKL_Max(1, DKL_Round(w))
+    label.height = DKL_Max(1, DKL_Round(h - lead))
+    label.lineSpacing = lead
+    label.horizAlign = hAlign
+    label.vertAlign = vAlign
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-text
+
+sub DKV_UpdateText(r as object, rec as object)
+    ln = rec.layout
+    div = rec.div
+    style = DKL_TextStyle(DKV_UnitCtx(r), div)
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    rec.ext.label = invalid
+    rec.ext.textLinks = []
+    pad = ln.paddings
+    cx = pad.left
+    cy = pad.top
+    cw = ln.contentW
+    ch = ln.contentH
+    color = style.color
+    if rec.focused and DKL_Get(div, "focused_text_color") <> invalid then color = DKL_Get(div, "focused_text_color")
+    grad = DKL_Get(div, "text_gradient")
+    if DKL_IsAA(grad)
+        stops = DKL_GradientStops(grad)
+        if stops.Count() > 0 then color = DKV_ColorFromParsed(DKL_GradientColorAt(stops, 0.5))
+    end if
+    hAlign = DKV_HorizAlign(r, DKL_Get(div, "text_alignment_horizontal", "start"))
+    vAlign = DKV_VertAlign(DKL_Get(div, "text_alignment_vertical", "top"))
+    style.color = color
+    flow = DKV_TextFlow(r, style, div, cw, ch)
+    rec.ext.textFlow = flow
+    if vAlign = "center"
+        cy = cy + (ch - flow.height) / 2.0
+    else if vAlign = "bottom"
+        cy = cy + ch - flow.height
+    end if
+    for each line in flow.lines
+        x = cx
+        if hAlign = "center"
+            x = x + (cw - line.width) / 2.0
+        else if hAlign = "right"
+            x = x + cw - line.width
+        end if
+        DKV_DrawTextBackgrounds(r, layer, line.atoms, x, cy + line.y, line.height)
+        for each span in DKV_TextRuns(line.atoms)
+            DKV_DrawTextRun(r, rec, layer, span, x + span.x, cy + line.y, line.height)
+            if DKL_Arr(span.style.actions).Count() > 0
+                DKV_RecordTextLink(rec, span.style.actions, { x: x + span.x, y: cy + line.y, w: span.width, h: line.height })
+            end if
+        end for
+    end for
+end sub
+
+sub DKV_RecordTextLink(rec as object, actions as object, rect as object)
+    key = FormatJson(actions)
+    for each link in rec.ext.textLinks
+        if link.key = key
+            link.boxes.Push(rect)
+            right = DKL_Max(link.x + link.w, rect.x + rect.w)
+            bottom = DKL_Max(link.y + link.h, rect.y + rect.h)
+            link.x = DKL_Min(link.x, rect.x)
+            link.y = DKL_Min(link.y, rect.y)
+            link.w = right - link.x
+            link.h = bottom - link.y
+            return
+        end if
+    end for
+    rec.ext.textLinks.Push({ key: key, actions: actions, x: rect.x, y: rect.y, w: rect.w, h: rect.h, boxes: [rect] })
+end sub
+
+function DKV_TextHasRangeActions(rec as object) as boolean
+    return DKL_Arr(rec.ext.textLinks).Count() > 0
+end function
+
+function DKV_TextRangeActions(rec as object, index as integer) as object
+    links = DKL_Arr(rec.ext.textLinks)
+    if index < 0 or index >= links.Count() then return []
+    return links[index].actions
+end function
+
+function DKV_TextRangeBox(rec as object, index as integer) as dynamic
+    links = DKL_Arr(rec.ext.textLinks)
+    if index < 0 or index >= links.Count() then return invalid
+    return links[index]
+end function
+
+function DKV_ColorFromParsed(c as object) as string
+    return "#" + DKV_Hex2(c.a) + DKV_Hex2(c.r) + DKV_Hex2(c.g) + DKV_Hex2(c.b)
+end function
+
+' A shared flow model drives measurement and rendering. Atoms retain source indexes;
+' images insert an advance rather than covering the following text.
+function DKV_TextAtoms(r as object, base as object, div as object) as object
+    atoms = []
+    ux = DKV_UnitCtx(r)
+    text = DKL_StrField(base, "text")
+    images = DKL_Arr(DKL_Get(div, "images"))
+    ranges = DKL_Arr(DKL_Get(div, "ranges"))
+    clusters = DKV_TextClusters(text)
+    clusters.Push({ text: "", index: Len(text) })
+    for each cluster in clusters
+        i = cluster.index
+        st = DKV_TextRangeStyle(ux, base, div, ranges, i)
+        for each img in images
+            at = DKL_NumField(img, "start", 0)
+            if DKL_StrField(img, "indexing_direction") = "reversed" then at = Len(text) - at
+            if at = i
+                w = DKL_FixedPx(ux, DKL_Get(img, "width"), 20)
+                h = DKL_FixedPx(ux, DKL_Get(img, "height"), 20)
+                atoms.Push({ text: "", index: i, image: img, width: w, height: h, style: st, breakAfter: false })
+            end if
+        end for
+        if i < Len(text)
+            ch = cluster.text
+            metrics = DKV_LineMetrics(r, st)
+            w = DKV_TextWidth(r, ch, st)
+            if ch = Chr(10) or ch = Chr(13) then w = 0
+            atoms.Push({ text: ch, index: i, image: invalid, width: w, height: metrics.lineHeight + st.topOffset + Abs(st.baselineOffset), style: st, breakAfter: ch = " " or ch = Chr(9) or ch = "-" })
+        end if
+    end for
+    return atoms
+end function
+
+' Keep combining marks, emoji modifiers, flags and ZWJ sequences atomic when
+' wrapping or truncating; a cluster is also the unit of explicit letter spacing.
+function DKV_TextClusters(text as string) as object
+    result = []
+    i = 0
+    regional = 0
+    joinNext = false
+    while i < Len(text)
+        ch = Mid(text, i + 1, 1)
+        cp = Asc(ch)
+        count = 1
+        if cp >= &hD800 and cp <= &hDBFF and i + 1 < Len(text)
+            low = Asc(Mid(text, i + 2, 1))
+            if low >= &hDC00 and low <= &hDFFF
+                cp = &h10000 + (cp - &hD800) * 1024 + low - &hDC00
+                count = 2
+                ch = Mid(text, i + 1, 2)
+            end if
+        end if
+        combining = (cp >= &h300 and cp <= &h36F) or (cp >= &h1AB0 and cp <= &h1AFF) or (cp >= &h1DC0 and cp <= &h1DFF) or (cp >= &h20D0 and cp <= &h20FF) or (cp >= &hFE00 and cp <= &hFE0F) or (cp >= &hFE20 and cp <= &hFE2F) or (cp >= &h1F3FB and cp <= &h1F3FF) or (cp >= &hE0020 and cp <= &hE007F) or (cp >= &hE0100 and cp <= &hE01EF)
+        isRegional = cp >= &h1F1E6 and cp <= &h1F1FF
+        attach = combining or cp = &h200D or joinNext or (isRegional and regional mod 2 = 1)
+        if attach and result.Count() > 0
+            result.Peek().text = result.Peek().text + ch
+        else
+            result.Push({ text: ch, index: i })
+        end if
+        joinNext = cp = &h200D
+        if isRegional
+            regional = regional + 1
+        else
+            regional = 0
+        end if
+        i = i + count
+    end while
+    return result
+end function
+
+function DKV_TextRangeStyle(ux as object, base as object, div as object, ranges as object, index as integer) as object
+    st = {
+        fontSize: base.fontSize, fontWeight: DKL_StrField(base, "fontWeight", "regular"), fontFamily: DKL_StrField(base, "fontFamily")
+        lineHeight: DKL_Num(base.lineHeight, 0), letterSpacing: DKL_Num(base.letterSpacing, 0), color: DKL_Get(base, "color", "#FF000000")
+        underline: DKL_Get(div, "underline"), strike: DKL_Get(div, "strike"), shadow: DKL_Get(div, "text_shadow")
+        topOffset: 0, baselineOffset: 0, alignment: "baseline", background: invalid, border: invalid, actions: DKL_Get(base, "actions")
+    }
+    for each rg in ranges
+        if index >= DKL_NumField(rg, "start", 0) and index < DKL_NumField(rg, "end", Len(DKL_StrField(base, "text")))
+            unit = DKL_StrField(rg, "font_size_unit", "sp")
+            if DKL_IsNumber(DKL_Get(rg, "font_size")) then st.fontSize = DKL_ToPx(ux, rg.font_size, unit)
+            if DKL_Get(rg, "font_weight") <> invalid or DKL_Get(rg, "font_weight_value") <> invalid then st.fontWeight = DKL_FontWeight(rg)
+            if DKL_IsString(DKL_Get(rg, "font_family")) then st.fontFamily = rg.font_family
+            if DKL_Get(rg, "text_color") <> invalid then st.color = rg.text_color
+            if DKL_IsNumber(DKL_Get(rg, "line_height")) then st.lineHeight = DKL_ToPx(ux, rg.line_height, unit)
+            if DKL_IsNumber(DKL_Get(rg, "letter_spacing")) then st.letterSpacing = rg.letter_spacing * st.fontSize
+            if DKL_IsNumber(DKL_Get(rg, "top_offset")) then st.topOffset = DKL_ToPx(ux, rg.top_offset, unit)
+            if DKL_IsNumber(DKL_Get(rg, "baseline_offset")) then st.baselineOffset = DKL_ToPx(ux, rg.baseline_offset, unit)
+            if DKL_Get(rg, "alignment_vertical") <> invalid then st.alignment = rg.alignment_vertical
+            for each k in ["underline", "strike", "background", "border", "actions"]
+                if DKL_Get(rg, k) <> invalid then st[k] = rg[k]
+            end for
+            if DKL_Get(rg, "text_shadow") <> invalid then st.shadow = rg.text_shadow
+        end if
+    end for
+    st.key = FormatJson(st)
+    return st
+end function
+
+function DKV_TextLine(atoms as object, fallbackHeight as dynamic, r = invalid as dynamic) as object
+    width = 0.0
+    visualWidth = 0.0
+    height = fallbackHeight
+    prefix = ""
+    prefixWidth = 0.0
+    previousKey = invalid
+    for each atom in atoms
+        if r <> invalid and atom.image = invalid and atom.style.letterSpacing = 0
+            if atom.style.key <> previousKey
+                prefix = ""
+                prefixWidth = 0
+            end if
+            prefix = prefix + atom.text
+            natural = DKV_GlyphMetrics(r, prefix, atom.style).width
+            atom.width = natural - prefixWidth
+            prefixWidth = natural
+            previousKey = atom.style.key
+        else
+            previousKey = invalid
+        end if
+        atom.x = width
+        width = width + atom.width
+        if atom.image <> invalid or (atom.text <> " " and atom.text <> Chr(9)) then visualWidth = width
+        height = DKL_Max(height, atom.height)
+    end for
+    return { atoms: atoms, width: visualWidth, height: height, y: 0, explicitEnd: false }
+end function
+
+function DKV_WrapText(atoms as object, maxWidth as dynamic, fallbackHeight as dynamic, noWrap = false as boolean, r = invalid as dynamic) as object
+    lines = []
+    pending = []
+    width = 0.0
+    lastBreak = 0
+    for each atom in atoms
+        if atom.text = Chr(10)
+            line = DKV_TextLine(pending, fallbackHeight, r)
+            line.explicitEnd = true
+            lines.Push(line)
+            pending = []
+            width = 0
+            lastBreak = 0
+        else if atom.text <> Chr(13)
+            candidate = DKL_ArraySlice(pending, 0, pending.Count())
+            candidate.Push(atom)
+            candidateWidth = DKV_TextLine(candidate, fallbackHeight, r).width
+            if not noWrap and maxWidth >= 0 and candidateWidth > maxWidth and pending.Count() > 0
+                split = pending.Count()
+                if lastBreak > 0 then split = lastBreak
+                lines.Push(DKV_TextLine(DKL_ArraySlice(pending, 0, split), fallbackHeight, r))
+                pending = DKL_ArraySlice(pending, split, pending.Count())
+                remainder = DKV_TextLine(pending, fallbackHeight, r)
+                width = remainder.width
+                lastBreak = 0
+                ' A word moved off a previous line may itself need character wrapping.
+                candidate = DKL_ArraySlice(pending, 0, pending.Count())
+                candidate.Push(atom)
+                candidateWidth = DKV_TextLine(candidate, fallbackHeight, r).width
+                if candidateWidth > maxWidth and pending.Count() > 0
+                    lines.Push(remainder)
+                    pending = []
+                    width = 0
+                end if
+            end if
+            pending.Push(atom)
+            width = width + atom.width
+            if atom.breakAfter then lastBreak = pending.Count()
+        end if
+    end for
+    lines.Push(DKV_TextLine(pending, fallbackHeight, r))
+    return lines
+end function
+
+function DKV_TextFlow(r as object, style as object, div as object, maxWidth as dynamic, maxHeight as dynamic) as object
+    fallback = DKV_LineMetrics(r, style).lineHeight
+    atoms = DKV_TextAtoms(r, style, div)
+    maxLines = DKL_Num(style.maxLines, 0)
+    lines = DKV_WrapText(atoms, maxWidth, fallback, false, r)
+    limit = lines.Count()
+    if maxLines > 0 then limit = DKL_Min(limit, maxLines)
+    minHidden = DKL_NumField(div, "min_hidden_lines", 0)
+    if maxLines > 0 and minHidden > 0 and lines.Count() <= maxLines + minHidden then limit = lines.Count()
+    if maxHeight >= 0 and DKL_BoolField(div, "auto_ellipsize", false)
+        used = 0.0
+        fit = 0
+        for each line in lines
+            if used + line.height <= maxHeight
+                fit = fit + 1
+                used = used + line.height
+            else
+                exit for
+            end if
+        end for
+        limit = DKL_Min(limit, fit)
+    end if
+    overflow = limit < lines.Count()
+    if limit > 0 and maxWidth >= 0 and lines[limit - 1].width > maxWidth then overflow = true
+    visible = DKL_ArraySlice(lines, 0, limit)
+    truncate = DKL_StrField(div, "truncate", "end")
+    if overflow and visible.Count() > 0 and truncate <> "none"
+        ellipsis = DKL_Get(div, "ellipsis", { text: Chr(8230) })
+        ellStyle = {
+            text: DKL_StrField(ellipsis, "text"), fontSize: style.fontSize, fontWeight: style.fontWeight, fontFamily: style.fontFamily
+            lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, color: DKL_Get(style, "color", "#FF000000"), actions: DKL_Get(ellipsis, "actions")
+        }
+        marker = DKV_TextAtoms(r, ellStyle, ellipsis)
+        DKV_TextLine(marker, fallback, r)
+        last = visible.Count() - 1
+        head = DKL_ArraySlice(visible[last].atoms, 0, visible[last].atoms.Count())
+        if truncate = "end" and not visible[last].explicitEnd
+            for i = last + 1 to lines.Count() - 1
+                for each a in lines[i].atoms
+                    head.Push(a)
+                end for
+                if lines[i].explicitEnd then exit for
+            end for
+        end if
+        tail = []
+        if truncate = "start" or truncate = "middle"
+            for i = last to lines.Count() - 1
+                for each a in lines[i].atoms
+                    tail.Push(a)
+                end for
+            end for
+        end if
+        clipped = DKV_TruncateAtoms(head, tail, marker, maxWidth, truncate, DKL_StrField(div, "truncate_policy", "grapheme"), r)
+        visible[last] = DKV_TextLine(clipped, fallback, r)
+    end if
+    width = 0.0
+    height = 0.0
+    for each line in visible
+        line.y = height
+        height = height + line.height
+        width = DKL_Max(width, line.width)
+    end for
+    return { lines: visible, width: width, height: height, truncated: overflow and truncate <> "none" }
+end function
+
+function DKV_AtomsWidth(atoms as object) as dynamic
+    width = 0.0
+    for each atom in atoms
+        width = width + atom.width
+    end for
+    return width
+end function
+
+function DKV_TruncatedWidth(prefix as object, marker as object, suffix as object, r as dynamic) as dynamic
+    atoms = []
+    for each part in [prefix, marker, suffix]
+        for each a in part
+            atoms.Push(a)
+        end for
+    end for
+    if r = invalid then return DKV_AtomsWidth(atoms)
+    return DKV_TextLine(atoms, 0, r).width
+end function
+
+function DKV_TruncateAtoms(head as object, tail as object, marker as object, maxWidth as dynamic, mode as string, policy as string, r = invalid as dynamic) as object
+    if DKV_AtomsWidth(marker) > maxWidth
+        fitMarker = []
+        for each a in marker
+            fitMarker.Push(a)
+            if DKV_TruncatedWidth([], fitMarker, [], r) > maxWidth
+                fitMarker.Pop()
+                exit for
+            end if
+        end for
+        return fitMarker
+    end if
+    prefix = []
+    suffix = []
+    if mode = "start"
+        for i = tail.Count() - 1 to 0 step -1
+            suffix.Unshift(tail[i])
+            if DKV_TruncatedWidth(prefix, marker, suffix, r) > maxWidth
+                suffix.Shift()
+                exit for
+            end if
+        end for
+    else if mode = "middle"
+        leftIndex = 0
+        rightIndex = tail.Count() - 1
+        takeLeft = true
+        while leftIndex <= rightIndex
+            a = tail[rightIndex]
+            if takeLeft then a = tail[leftIndex]
+            if takeLeft
+                prefix.Push(a)
+            else
+                suffix.Unshift(a)
+            end if
+            if DKV_TruncatedWidth(prefix, marker, suffix, r) > maxWidth
+                if takeLeft
+                    prefix.Pop()
+                else
+                    suffix.Shift()
+                end if
+                exit while
+            end if
+            if takeLeft
+                leftIndex = leftIndex + 1
+            else
+                rightIndex = rightIndex - 1
+            end if
+            takeLeft = not takeLeft
+        end while
+    else
+        lastBreak = 0
+        for each a in head
+            prefix.Push(a)
+            if DKV_TruncatedWidth(prefix, marker, suffix, r) > maxWidth
+                prefix.Pop()
+                exit for
+            end if
+            if a.breakAfter then lastBreak = prefix.Count()
+        end for
+        if policy = "word" and lastBreak > 0 and prefix.Count() < head.Count() then prefix = DKL_ArraySlice(prefix, 0, lastBreak)
+        while prefix.Count() > 0
+            if prefix.Peek().text <> " " and prefix.Peek().text <> Chr(9) then exit while
+            prefix.Pop()
+        end while
+    end if
+    for each a in marker
+        prefix.Push(a)
+    end for
+    for each a in suffix
+        prefix.Push(a)
+    end for
+    return prefix
+end function
+
+function DKV_TextRuns(atoms as object) as object
+    runs = []
+    for each a in atoms
+        prev = runs.Peek()
+        if prev <> invalid and prev.image = invalid and a.image = invalid and prev.style.key = a.style.key and a.style.letterSpacing = 0
+            prev.text = prev.text + a.text
+            prev.width = prev.width + a.width
+        else
+            runs.Push({ text: a.text, image: a.image, style: a.style, x: a.x, width: a.width, height: a.height })
+        end if
+    end for
+    return runs
+end function
+
+sub DKV_DrawTextRun(r as object, rec as object, layer as object, span as object, x as dynamic, y as dynamic, lineHeight as dynamic)
+    st = span.style
+    ux = DKV_UnitCtx(r)
+    if span.image <> invalid
+        img = span.image
+        align = DKL_StrField(img, "alignment_vertical", "center")
+        iy = y + (lineHeight - span.height) / 2.0
+        if align = "top" then iy = y
+        if align = "bottom" or align = "baseline" then iy = y + lineHeight - span.height
+        iy = iy - DKL_ToPx(ux, DKL_Get(img, "baseline_offset", 0))
+        p = DKV_NewNode("Poster", { translation: [DKL_Round(x), DKL_Round(iy)], width: span.width, height: span.height, loadDisplayMode: "scaleToFit" })
+        if DKL_Get(img, "tint_color") <> invalid then p.blendColor = DKV_SplitAlpha(DKV_Color(img.tint_color)).rgb
+        if r.options.loadImages then p.uri = DKL_StrField(img, "url")
+        layer.appendChild(p)
+        return
+    end if
+    metrics = DKV_LineMetrics(r, st)
+    top = y + lineHeight - metrics.lineHeight
+    if st.alignment = "top" then top = y
+    if st.alignment = "center" then top = y + (lineHeight - metrics.lineHeight) / 2.0
+    top = top + st.topOffset - st.baselineOffset
+    shadow = st.shadow
+    if DKL_IsAA(shadow)
+        off = DKL_Get(shadow, "offset")
+        sl = DKV_NewNode("Label")
+        DKV_SetupLabel(r, sl, st, span.text, x + DKL_FixedPx(ux, DKL_Get(off, "x"), 0), top + DKL_FixedPx(ux, DKL_Get(off, "y"), 0), span.width + 2, metrics.lineHeight, DKL_Get(shadow, "color", "#FF000000"), "left", "top")
+        sl.wrap = false
+        sl.opacity = DKL_Clamp(DKL_NumField(shadow, "alpha", 0.19), 0, 1)
+        layer.appendChild(sl)
+    end if
+    lbl = DKV_NewNode("Label")
+    natural = DKV_GlyphMetrics(r, span.text, st).width
+    DKV_SetupLabel(r, lbl, st, span.text, x, top, DKL_Max(span.width, natural) + 2, metrics.lineHeight, st.color, "left", "top")
+    lbl.wrap = false
+    layer.appendChild(lbl)
+    if rec.ext.label = invalid then rec.ext.label = lbl
+    thickness = DKL_Max(1, DKL_Round(st.fontSize / 14.0))
+    glyphTop = top + (metrics.lineHeight - metrics.glyphHeight) / 2.0
+    color = DKV_Color(st.color)
+    if st.underline = "single" then DKV_Rect(layer, x, DKL_Round(glyphTop + metrics.glyphHeight * 0.92), span.width, thickness, color)
+    if st.strike = "single" then DKV_Rect(layer, x, DKL_Round(glyphTop + metrics.glyphHeight * 0.55), span.width, thickness, color)
+end sub
+
+sub DKV_DrawTextBackgrounds(r as object, layer as object, atoms as object, x as dynamic, y as dynamic, lineHeight as dynamic)
+    segments = []
+    for each atom in atoms
+        bg = atom.style.background
+        border = atom.style.border
+        key = FormatJson([bg, border])
+        previous = segments.Peek()
+        if previous <> invalid and previous.key = key
+            previous.width = previous.width + atom.width
+        else
+            segments.Push({ key: key, x: atom.x, width: atom.width, background: bg, border: border })
+        end if
+    end for
+    ux = DKV_UnitCtx(r)
+    for each segment in segments
+        bg = segment.background
+        border = segment.border
+        bx = x + segment.x
+        if DKL_IsAA(bg)
+            by = y
+            bw = segment.width
+            bh = lineHeight
+            shape = border
+            if DKL_StrField(bg, "type") = "cloud"
+                pads = DKL_Insets(ux, DKL_Get(bg, "paddings"))
+                bx = bx - pads.left
+                by = by - pads.top
+                bw = bw + pads.left + pads.right
+                bh = bh + pads.top + pads.bottom
+                shape = bg
+            end if
+            back = DKV_NewNode("Group")
+            DKV_FillRounded(back, bx, by, bw, bh, DKV_Color(DKL_Get(bg, "color")), DKL_CornerRadii(ux, shape, bw, bh))
+            layer.insertChild(back, 0)
+        end if
+        if DKL_IsAA(border) and DKL_IsAA(DKL_Get(border, "stroke"))
+            DKV_DrawStroke(r, layer, x + segment.x, y, segment.width, lineHeight, border.stroke, DKL_CornerRadii(ux, border, segment.width, lineHeight))
+        end if
+    end for
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-separator
+
+sub DKV_UpdateSeparator(r as object, rec as object)
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    ln = rec.layout
+    st = DKL_Get(rec.div, "delimiter_style")
+    color = DKV_Color(DKL_Get(st, "color", "#14000000"))
+    t = DKL_Max(1, DKL_Round(DKV_Px(r, 1)))
+    pad = ln.paddings
+    if DKL_StrField(st, "orientation", "horizontal") = "vertical"
+        DKV_Rect(layer, DKL_Round(pad.left + (ln.contentW - t) / 2.0), pad.top, t, DKL_Round(ln.contentH), color)
+    else
+        DKV_Rect(layer, pad.left, DKL_Round(pad.top + (ln.contentH - t) / 2.0), DKL_Round(ln.contentW), t, color)
+    end if
+end sub
+
+' Container separators computed by the layout engine.
+sub DKV_DrawSeparators(r as object, rec as object)
+    seps = rec.layout.separators
+    if (seps = invalid or seps.Count() = 0) and rec.ext.layer = invalid then return
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    if seps = invalid then return
+    for each s in seps
+        DKV_DrawShape(r, layer, s.x, s.y, s.w, s.h, s.drawable)
+    end for
+end sub

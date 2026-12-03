@@ -1,0 +1,10 @@
+namespace tests
+    @suite("DivKit version")
+    class VersionTests extends rooibos.BaseTestSuite
+        @describe("DK_Version")
+        @it("returns semver")
+        function _()
+            m.assertEqual(DK_Version(), "0.1.0")
+        end function
+    end class
+end namespace

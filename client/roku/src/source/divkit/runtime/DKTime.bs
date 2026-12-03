@@ -1,0 +1,185 @@
+sub DKR_TimerAction(c as object, a as object)
+    timer = c.timers[a.id]
+    if timer = invalid
+        DKR_Error(c, "Incorrect timer action")
+        return
+    end if
+    if a.action = "start" or a.action = "reset"
+        if a.action = "start" and timer.state = "running"
+            DKR_Error(c, "The timer is already running")
+            return
+        end if
+        if a.action = "start" and timer.state = "paused"
+            DKR_Error(c, "The timer is paused")
+            return
+        end if
+        d = DKR_EvaluateObject(c, timer.definition, timer.scope, true)
+        if d.duration <> invalid
+            if not DK_IsNumberType(d.duration) or d.duration < 0
+                DKR_Error(c, "Incorrect timer properties")
+                return
+            end if
+        end if
+        if d.tick_interval <> invalid
+            if not DK_IsNumberType(d.tick_interval) or d.tick_interval <= 0
+                DKR_Error(c, "Incorrect timer properties")
+                return
+            end if
+        end if
+        timer.elapsed = 0
+        timer.tick = 0
+        timer.state = "running"
+        DKR_TimerValue(c, timer)
+    else if a.action = "pause"
+        if timer.state = "stopped" or timer.state = "paused"
+            detail = "stopped"
+            if timer.state = "paused" then detail = "paused"
+            DKR_Error(c, "The timer has already been " + detail)
+            return
+        end if
+        timer.state = "paused"
+    else if a.action = "resume"
+        if timer.state <> "paused"
+            detail = "The timer has already been stopped"
+            if timer.state = "running" then detail = "The timer is already running"
+            DKR_Error(c, detail)
+            return
+        end if
+        timer.state = "running"
+    else if a.action = "stop" or a.action = "cancel"
+        if a.action = "stop" and timer.state = "stopped"
+            DKR_Error(c, "The timer has already been stopped")
+            return
+        end if
+        timer.state = "stopped"
+        if a.action = "stop" then DKR_Actions(c, timer.definition.end_actions, timer.scope)
+    else
+        DKR_Error(c, "Incorrect timer action")
+    end if
+end sub
+
+sub DKR_TimerValue(c as object, timer as object)
+    name = timer.definition.value_variable
+    if DK_IsString(name) then DKR_Set(c, timer.scope, name, timer.elapsed, "integer", false)
+end sub
+
+sub DKR_AnimatorAction(c as object, a as object, scope as object)
+    animator = invalid
+    for each definition in DKR_Array(scope.json.animators)
+        if definition.id = a.animator_id then animator = { definition: definition, scope: scope }
+    end for
+    if animator = invalid
+        DKR_Error(c, "Cannot find animator")
+        return
+    end if
+    if a.type = "animator_stop"
+        running = c.running[a.animator_id]
+        if running <> invalid
+            c.running.Delete(a.animator_id)
+            DKR_Actions(c, running.definition.cancel_actions, running.scope)
+        end if
+        return
+    end if
+    d = DKR_EvaluateObject(c, animator.definition, animator.scope, true)
+    for each key in a
+        if key <> "type" and key <> "animator_id" then d[key] = a[key]
+    end for
+    if DK_IsDict(d.start_value) then d.start_value = d.start_value.value
+    if DK_IsDict(d.end_value) then d.end_value = d.end_value.value
+    current = animator.scope.getVariable(d.variable_name)
+    if current = invalid
+        DKR_Error(c, "Cannot find variable")
+        return
+    end if
+    if d.start_value = invalid then d.start_value = current.v
+    if d.duration = invalid then d.duration = 300
+    if d.start_delay = invalid then d.start_delay = 0
+    if d.repeat_count = invalid then d.repeat_count = 1
+    if DK_IsDict(d.repeat_count)
+        count = d.repeat_count
+        d.repeat_count = -1
+        if count.type = "fixed" then d.repeat_count = count.value
+    end if
+    c.running[a.animator_id] = { definition: d, scope: animator.scope, elapsed: 0, variableType: current.t }
+    DKR_Actions(c, d.start_actions, animator.scope)
+end sub
+
+sub DKR_CardAdvance(milliseconds as integer)
+    if milliseconds < 0 then throw DKE_Error("Time cannot run backwards")
+    m.clock += milliseconds
+    if DK_IsDict(m.store.values)
+        for each id in m.store.values.Keys()
+            entry = m.store.values[id]
+            if entry.expires <> invalid and entry.expires <= m.clock then m.store.values.Delete(id)
+        end for
+    end if
+    for each id in m.timers.Keys()
+        timer = m.timers[id]
+        if timer.state = "running"
+            d = DKR_EvaluateObject(m, timer.definition, timer.scope, true)
+            timer.elapsed += milliseconds
+            if DK_IsNumberType(d.duration) and timer.elapsed > d.duration then timer.elapsed = d.duration
+            DKR_TimerValue(m, timer)
+            if DK_IsNumberType(d.tick_interval) and d.tick_interval > 0
+                due = Int(timer.elapsed / d.tick_interval)
+                ticks = 0
+                while timer.tick < due and timer.state = "running" and ticks < 100
+                    timer.tick++
+                    ticks++
+                    DKR_Actions(m, timer.definition.tick_actions, timer.scope)
+                end while
+                if ticks = 100 and timer.tick < due then DKR_Error(m, "Timer tick limit exceeded")
+            end if
+            if DK_IsNumberType(d.duration) and timer.elapsed >= d.duration
+                timer.state = "stopped"
+                DKR_Actions(m, timer.definition.end_actions, timer.scope)
+            end if
+        end if
+    end for
+    for each id in m.running.Keys()
+        a = m.running[id]
+        d = a.definition
+        a.elapsed += milliseconds
+        elapsed = a.elapsed - d.start_delay
+        if elapsed >= 0
+            duration = d.duration
+            if duration <= 0 then duration = 1
+            cycle = Int(elapsed / duration)
+            finished = DK_IsNumberType(d.repeat_count) and d.repeat_count >= 0 and cycle >= d.repeat_count
+            progress = DK_ToDouble(elapsed mod duration) / DK_ToDouble(duration)
+            if finished
+                progress = 1
+                cycle = d.repeat_count - 1
+            end if
+            if d.direction = "reverse"
+                progress = 1 - progress
+            else if d.direction = "alternate" and cycle mod 2 = 1
+                progress = 1 - progress
+            else if d.direction = "alternate_reverse" and cycle mod 2 = 0
+                progress = 1 - progress
+            end if
+            interpolator = "linear"
+            if DK_IsString(d.interpolator) then interpolator = d.interpolator
+            progress = DK_Ease(progress, interpolator)
+            if a.variableType = "color"
+                first = DKE_ParseColor(d.start_value)
+                last = DKE_ParseColor(d.end_value)
+                color = "#"
+                for each key in ["a", "r", "g", "b"]
+                    component = Int(first[key] + (last[key] - first[key]) * progress)
+                    digits = "0123456789ABCDEF"
+                    color += Mid(digits, (component \ 16) + 1, 1) + Mid(digits, (component mod 16) + 1, 1)
+                end for
+                value = color
+            else
+                value = d.start_value + (d.end_value - d.start_value) * progress
+                if a.variableType = "integer" then value = DK_ToLong(value)
+            end if
+            DKR_Set(m, a.scope, d.variable_name, value, a.variableType, false)
+            if finished
+                m.running.Delete(id)
+                DKR_Actions(m, d.end_actions, a.scope)
+            end if
+        end if
+    end for
+end sub

@@ -1,0 +1,234 @@
+' Bundled extension contracts are taken from the native and Web extension modules.
+' Host extensionFactory overrides remain the integration's responsibility.
+function DKX_Supports(extensionId as string) as boolean
+    return extensionId = "markdown" or extensionId = "size_provider" or extensionId = "gesture" or extensionId = "theme_support" or extensionId = "shimmer" or extensionId = "lottie"
+end function
+
+function DKX_Params(r as object, extension as object, path as string) as object
+    params = DKL_Get(extension, "params", {})
+    if r.host <> invalid and DKV_HasFn(r.host, "evaluateExtension") then params = r.host.evaluateExtension(params, path)
+    if not DKL_IsAA(params) then return {}
+    return params
+end function
+
+function DKX_HandleAction(r as object, action as object, path as string) as boolean
+    if DKL_StrField(action, "type") <> "extension_action" then return false
+    id = DKL_StrField(action, "extension_id")
+    if id = "lottie" and DKX_LAction(r, action, path) then return true
+    if id = "lottie" or id = "rive"
+        DKX_Unsupported(r, DKL_StrField(action, "__target_path", path), id, "Cannot start or stop playback without a bundled decoder/player")
+    end if
+    return false
+end function
+
+function DKX_Extension(div as object, id as string) as dynamic
+    for each extension in DKL_Arr(DKL_Get(div, "extensions"))
+        if DKL_StrField(extension, "id") = id and DKL_BoolField(extension, "is_enabled", true) then return extension
+    end for
+    return invalid
+end function
+
+' Deep copying keeps runtime-resolved data and subsequent theme changes reversible.
+function DKX_PrepareDiv(r as object, value as dynamic) as dynamic
+    if DKL_IsArray(value)
+        items = []
+        for each item in value
+            items.Push(DKX_PrepareDiv(r, item))
+        end for
+        return items
+    end if
+    if not DKL_IsAA(value) then return value
+    div = DKV_Dict()
+    for each key in value
+        div[key] = DKX_PrepareDiv(r, value[key])
+    end for
+    if DKL_StrField(div, "type") = "text" and DKX_Extension(div, "markdown") <> invalid
+        markdown = DKX_Markdown(DKL_StrField(div, "text"), DKL_NumField(div, "font_size", 14), DKL_StrField(div, "__path"))
+        div.text = markdown.text
+        div.ranges = markdown.ranges
+        div.images = markdown.images
+        div.__dkxMarkdownUnsupported = markdown.unsupported
+    end if
+    if DKL_StrField(div, "type") = "image"
+        extension = DKX_Extension(div, "theme_support")
+        if extension <> invalid and DKL_StrField(r.options, "theme", "light") = "dark"
+            params = DKX_Params(r, extension, DKL_StrField(div, "__path"))
+            if DKL_IsString(DKL_Get(params, "dark_url")) then div.image_url = params.dark_url
+            if DKL_IsString(DKL_Get(params, "dark_preview")) then div.preview = params.dark_preview
+        end if
+        ' ImageExtensionHandler on iOS has a host-configured ID and image, not JSON params.
+        overrides = DKL_Get(r.options, "extensionImages", {})
+        for each extension in DKL_Arr(DKL_Get(div, "extensions"))
+            uri = DKL_Get(overrides, DKL_StrField(extension, "id"))
+            if DKL_IsString(uri) and DKL_BoolField(extension, "is_enabled", true) then div.image_url = uri
+        end for
+    end if
+    return div
+end function
+
+' Called after content sync on every pass; size changes need no extension reattachment.
+sub DKX_Sync(r as object, rec as object)
+    signature = FormatJson(DKL_Get(rec.div, "extensions", []))
+    if rec.dkxSignature <> signature
+        DKX_DetachBindings(r, rec)
+        rec.dkxSignature = signature
+        for each item in DKL_Arr(DKL_Get(rec.div, "extensions"))
+            if DKL_BoolField(item, "is_enabled", true)
+                id = DKL_StrField(item, "id")
+                if id = "rive"
+                    DKX_Unsupported(r, rec.path, id, "No bundled decoder/player for this animation format")
+                else if id = "pinch-to-zoom" or id = "input_accessory_view" or id = "input_autocorrection" or id = "input_properties" or id = "liquid_glass" or id = "blur"
+                    DKX_Unsupported(r, rec.path, id, "Native touch, keyboard or compositor effect has no SceneGraph equivalent")
+                else if id = "shine"
+                    DKX_Unsupported(r, rec.path, id, "Source-alpha-masked shine requires an image compositor; not replaced by a rectangular overlay")
+                end if
+            end if
+        end for
+    end if
+    extension = DKX_Extension(rec.div, "size_provider")
+    if extension <> invalid then DKX_QueueSize(r, rec, DKX_Params(r, extension, rec.path))
+    if rec.dkxMarkdownReported <> FormatJson(DKL_Get(rec.div, "__dkxMarkdownUnsupported", []))
+        rec.dkxMarkdownReported = FormatJson(DKL_Get(rec.div, "__dkxMarkdownUnsupported", []))
+        for each reason in DKL_Arr(DKL_Get(rec.div, "__dkxMarkdownUnsupported"))
+            DKX_Unsupported(r, rec.path, "markdown", reason)
+        end for
+    end if
+    shimmer = DKX_Extension(rec.div, "shimmer")
+    if shimmer <> invalid and (rec.type = "image" or rec.type = "gif")
+        DKXS_Attach(r, rec)
+        rec.dkxShimmer.params = DKX_Params(r, shimmer, rec.path)
+        DKX_DrawShimmer(r, rec)
+    end if
+    lottie = DKX_Extension(rec.div, "lottie")
+    if lottie <> invalid
+        DKX_LSync(r, rec, lottie)
+    else
+        DKX_LDetach(rec)
+        rec.dkxLottieSource = invalid
+    end if
+end sub
+
+sub DKX_Unsupported(r as object, path as string, id as string, reason as string)
+    DKV_ViewEvent(r, "extension_unsupported", path, { id: id, reason: reason })
+end sub
+
+sub DKX_Detach(r as object, rec as object)
+    DKX_DetachBindings(r, rec)
+    DKX_LDetach(rec)
+    rec.dkxLottieSource = invalid
+end sub
+
+sub DKX_DetachBindings(r as object, rec as object)
+    DKXS_Detach(r, rec)
+    rec.dkxSignature = invalid
+    if r.dkxPendingSizes <> invalid
+        for each key in r.dkxPendingSizes.Keys()
+            if r.dkxPendingSizes[key].path = rec.path then r.dkxPendingSizes.Delete(key)
+        end for
+    end if
+    if r.dkxSizeHistory <> invalid
+        prefix = rec.path + Chr(9)
+        for each key in r.dkxSizeHistory.Keys()
+            if Left(key, Len(prefix)) = prefix then r.dkxSizeHistory.Delete(key)
+        end for
+    end if
+end sub
+
+sub DKX_ResetFeedback(r as object)
+    r.dkxSizeHistory = DKV_Dict()
+end sub
+
+sub DKX_QueueSize(r as object, rec as object, params as object)
+    if r.dkxPendingSizes = invalid then r.dkxPendingSizes = DKV_Dict()
+    if r.dkxSizeHistory = invalid then DKX_ResetFeedback(r)
+    scale = DKL_NumField(r.options, "scale", 1)
+    if scale <= 0 then scale = 1
+    for each axis in ["width", "height"]
+        name = DKL_StrField(params, axis + "_variable_name")
+        if name <> ""
+            size = rec.w
+            if axis = "height" then size = rec.h
+            size = DKL_Round(size / scale)
+            key = rec.path + Chr(9) + name
+            current = DKV_GetVariable(r, name, invalid, rec.path)
+            t = type(current)
+            r.dkxPendingSizes.Delete(key)
+            if t = "Integer" or t = "roInt" or t = "roInteger" or t = "LongInteger" or t = "roLongInteger"
+                if current <> size then r.dkxPendingSizes[key] = { path: rec.path, name: name, value: size }
+            else
+                if rec.dkxMissingSizes = invalid then rec.dkxMissingSizes = DKV_Dict()
+                if not rec.dkxMissingSizes.DoesExist(name)
+                    rec.dkxMissingSizes[name] = true
+                    DKX_Unsupported(r, rec.path, "size_provider", "Missing integer variable: " + name)
+                end if
+            end if
+        end if
+    end for
+end sub
+
+' Flush only after rendering, never while enumerating renderer nodes. ResetFeedback
+' starts a new feedback transaction for an external card/viewport/variable update.
+function DKX_Flush(r as object) as integer
+    if r.dkxPendingSizes = invalid then return 0
+    pending = r.dkxPendingSizes
+    r.dkxPendingSizes = DKV_Dict()
+    changed = 0
+    for each key in pending
+        update = pending[key]
+        history = r.dkxSizeHistory[key]
+        if history = invalid then history = []
+        seen = false
+        for each prior in history
+            if prior = update.value then seen = true
+        end for
+        if seen or history.Count() >= 8
+            DKX_Unsupported(r, update.path, "size_provider", "Recursive layout feedback prevented")
+        else if DKV_GetVariable(r, update.name, invalid, update.path) <> update.value
+            history.Push(update.value)
+            r.dkxSizeHistory[key] = history
+            DKV_SetVariable(r, update.name, update.value, update.path)
+            changed = changed + 1
+        end if
+    end for
+    return changed
+end function
+
+' Directional key-downs adapt native swipe actions; empty directions fall through.
+' Walking ancestors lets a container gesture apply to its focused descendant.
+function DKX_HandleKey(r as object, key as string, press as boolean) as boolean
+    if not press then return false
+    key = LCase(key)
+    if key <> "up" and key <> "down" and key <> "left" and key <> "right" then return false
+    path = r.focusPath
+    while DKL_IsString(path) and path <> ""
+        rec = r.nodes[path]
+        if rec = invalid then return false
+        extension = DKX_Extension(rec.div, "gesture")
+        if extension <> invalid
+            actions = DKL_Arr(DKL_Get(DKX_Params(r, extension, rec.path), "swipe_" + key))
+            if actions.Count() > 0
+                DKV_FireActions(r, actions, rec.path, "gesture")
+                return true
+            end if
+        end if
+        path = rec.parentPath
+    end while
+    return false
+end function
+
+sub DKX_Tick(r as object, elapsedSeconds as dynamic)
+    if not DKL_IsNumber(elapsedSeconds) or elapsedSeconds < 0 then return
+    if r.dkxShimmerTime <> invalid and r.options.animations then r.dkxShimmerTime = r.dkxShimmerTime + elapsedSeconds
+    for each path in r.nodes
+        rec = r.nodes[path]
+        if rec.dkxShimmer <> invalid
+            rec.dkxShimmer.time = r.dkxShimmerTime
+            DKX_DrawShimmer(r, rec)
+        end if
+        if rec.dkxLottie <> invalid then DKX_LTick(r, rec, elapsedSeconds)
+    end for
+end sub
+
+sub DKX_DrawShimmer(r as object, rec as object)
+    DKXS_Draw(r, rec)
+end sub

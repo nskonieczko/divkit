@@ -1,0 +1,409 @@
+' Datetime functions (port of funcs/datetime.ts) and formatDate (port of utils/formatDate.ts).
+' Datetime values are { t: "datetime", v: { ms } } with epoch milliseconds (LongInteger).
+
+sub DKE_RegisterDatetime(reg as object)
+    DKE_RegFunc(reg, "parseUnixTime", ["integer"], DKE_FnParseUnixTime)
+    DKE_RegFunc(reg, "parseUnixTimeAsLocal", ["integer"], DKE_FnParseUnixTimeAsLocal)
+    DKE_RegFunc(reg, "nowLocal", [], DKE_FnNowLocal)
+    DKE_RegFunc(reg, "addMillis", ["datetime", "integer"], DKE_FnAddMillis)
+    DKE_RegFunc(reg, "setYear", ["datetime", "integer"], DKE_FnSetYear)
+    DKE_RegFunc(reg, "setMonth", ["datetime", "integer"], DKE_FnSetMonth)
+    DKE_RegFunc(reg, "setDay", ["datetime", "integer"], DKE_FnSetDay)
+    DKE_RegFunc(reg, "setHours", ["datetime", "integer"], DKE_FnSetHours)
+    DKE_RegFunc(reg, "setMinutes", ["datetime", "integer"], DKE_FnSetMinutes)
+    DKE_RegFunc(reg, "setSeconds", ["datetime", "integer"], DKE_FnSetSeconds)
+    DKE_RegFunc(reg, "setMillis", ["datetime", "integer"], DKE_FnSetMillis)
+    for each g in ["getYear", "getMonth", "getDay", "getDayOfWeek", "getHours", "getMinutes", "getSeconds", "getMillis"]
+        DKE_RegTyped(reg, g, ["datetime"], DKE_FnDateGetter, g)
+    end for
+    DKE_RegTyped(reg, "formatDateAsLocal", ["datetime", "string"], DKE_FnFormatDate, "local")
+    DKE_RegTyped(reg, "formatDateAsUTC", ["datetime", "string"], DKE_FnFormatDate, "utc")
+    DKE_RegTyped(reg, "formatDateAsLocalWithLocale", ["datetime", "string", "string"], DKE_FnFormatDate, "local")
+    DKE_RegTyped(reg, "formatDateAsUTCWithLocale", ["datetime", "string", "string"], DKE_FnFormatDate, "utc")
+    DKE_RegFunc(reg, "getTimestamp", ["datetime"], DKE_FnGetTimestamp)
+end sub
+
+function DKE_SecondsToMs(s as longinteger) as longinteger
+    r = DK_MulLong(s, 1000&)
+    if r = invalid
+        if s < 0 then return DK_LongMin()
+        return DK_LongMax()
+    end if
+    return r
+end function
+
+function DKE_FnParseUnixTime(ec as object, args as object) as object
+    return DKE_DateVal(DKE_SecondsToMs(args[0].v))
+end function
+
+function DKE_FnParseUnixTimeAsLocal(ec as object, args as object) as object
+    return DKE_DateVal(DKE_ToLocalMs(DKE_SecondsToMs(args[0].v)))
+end function
+
+function DKE_NowMs(ec as object) as longinteger
+    user = ec.user
+    if user <> invalid and user.now <> invalid then return user.now()
+    dt = CreateObject("roDateTime")
+    ms& = dt.AsSeconds()
+    return ms& * 1000& + dt.GetMilliseconds()
+end function
+
+function DKE_FnNowLocal(ec as object, args as object) as object
+    return DKE_DateVal(DKE_NowMs(ec))
+end function
+
+function DKE_FnAddMillis(ec as object, args as object) as object
+    r = DK_AddLong(args[0].v.ms, args[1].v)
+    if r = invalid then throw DKE_Error("Integer overflow.")
+    return DKE_DateVal(r)
+end function
+
+' Rebuilds a datetime with one UTC field replaced (Date#setUTC* semantics, overflow rolls over).
+function DKE_DateWith(ms as longinteger, field as string, value as longinteger) as object
+    p = DKE_DateParts(ms)
+    p[field] = value
+    return DKE_DateVal(DKE_MsFromParts(p.year, p.month, p.day, p.hours, p.minutes, p.seconds, p.millis))
+end function
+
+function DKE_FnSetYear(ec as object, args as object) as object
+    return DKE_DateWith(args[0].v.ms, "year", args[1].v)
+end function
+
+function DKE_FnSetMonth(ec as object, args as object) as object
+    v& = args[1].v
+    if v& < 1 or v& > 12 then throw DKE_Error("Expecting month in [1..12], instead got " + v&.ToStr() + ".")
+    return DKE_DateWith(args[0].v.ms, "month", v&)
+end function
+
+function DKE_FnSetDay(ec as object, args as object) as object
+    ms& = args[0].v.ms
+    v& = args[1].v
+    p = DKE_DateParts(ms&)
+    maxDay = DKE_DaysInMonth(p.year, p.month)
+    if (v& <= 0 and v& <> -1) or v& > maxDay
+        throw DKE_Error("Unable to set day " + v&.ToStr() + " for date " + DKE_ValToString(args[0], false) + ".")
+    end if
+    if v& = -1 then v& = 0
+    return DKE_DateWith(ms&, "day", v&)
+end function
+
+function DKE_SetTimeField(args as object, field as string, label as string, maxValue as integer) as object
+    v& = args[1].v
+    if v& < 0 or v& > maxValue
+        throw DKE_Error("Expecting " + label + " in [0.." + maxValue.ToStr() + "], instead got " + v&.ToStr() + ".")
+    end if
+    return DKE_DateWith(args[0].v.ms, field, v&)
+end function
+
+function DKE_FnSetHours(ec as object, args as object) as object
+    return DKE_SetTimeField(args, "hours", "hours", 23)
+end function
+
+function DKE_FnSetMinutes(ec as object, args as object) as object
+    return DKE_SetTimeField(args, "minutes", "minutes", 59)
+end function
+
+function DKE_FnSetSeconds(ec as object, args as object) as object
+    return DKE_SetTimeField(args, "seconds", "seconds", 59)
+end function
+
+function DKE_FnSetMillis(ec as object, args as object) as object
+    return DKE_SetTimeField(args, "millis", "millis", 999)
+end function
+
+function DKE_FnDateGetter(ec as object, args as object) as object
+    p = DKE_DateParts(args[0].v.ms)
+    g = ec.currentDef.valueType
+    if g = "getYear" then return DKE_Int(p.year)
+    if g = "getMonth" then return DKE_Int(p.month)
+    if g = "getDay" then return DKE_Int(p.day)
+    if g = "getDayOfWeek"
+        if p.dow = 0 then return DKE_Int(7)
+        return DKE_Int(p.dow)
+    end if
+    if g = "getHours" then return DKE_Int(p.hours)
+    if g = "getMinutes" then return DKE_Int(p.minutes)
+    if g = "getSeconds" then return DKE_Int(p.seconds)
+    return DKE_Int(p.millis)
+end function
+
+function DKE_FnGetTimestamp(ec as object, args as object) as object
+    return DKE_Int(args[0].v.ms)
+end function
+
+function DKE_FnFormatDate(ec as object, args as object) as object
+    isUTC = ec.currentDef.valueType = "utc"
+    locale = ""
+    if args.Count() > 2 then locale = args[2].v
+    weekStartDay = 0
+    if ec.weekStartDay <> invalid then weekStartDay = ec.weekStartDay
+    return DKE_Str(DKE_FormatDate(args[0].v.ms, args[1].v, locale, isUTC, weekStartDay))
+end function
+
+' ---------------------------------------------------------------- formatDate
+
+function DKE_IsWordChar(ch as string) as boolean
+    c = Asc(ch)
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c = 95
+end function
+
+' Splits a format string like /(\w)\1*|''|'(''|[^'])+('|$)|./g.
+function DKE_FormatTokens(format as string) as object
+    chars = format.Split("")
+    n = chars.Count()
+    tokens = []
+    i = 0
+    while i < n
+        ch = chars[i]
+        if DKE_IsWordChar(ch)
+            j = i + 1
+            while j < n and chars[j] = ch
+                j = j + 1
+            end while
+        else if ch = "'" and i + 1 < n and chars[i + 1] = "'"
+            j = i + 2
+        else if ch = "'" and i + 1 < n
+            j = i + 1
+            while j < n
+                if chars[j] = "'"
+                    if j + 1 < n and chars[j + 1] = "'"
+                        j = j + 2
+                    else
+                        exit while
+                    end if
+                else
+                    j = j + 1
+                end if
+            end while
+            if j < n then j = j + 1
+        else
+            j = i + 1
+        end if
+        tok = ""
+        for k = i to j - 1
+            tok = tok + chars[k]
+        end for
+        tokens.Push(tok)
+        i = j
+    end while
+    return tokens
+end function
+
+function DKE_CleanEscaped(s as string) as string
+    body = Mid(s, 2)
+    if Right(body, 1) = "'" then body = Left(body, Len(body) - 1)
+    return body.Replace("''", "'")
+end function
+
+function DKE_PadStart(s as string, width as integer) as string
+    if width <= 0 or s = "" then return s
+    if Len(s) < width then return String(width - Len(s), "0") + s
+    return s
+end function
+
+function DKE_LocaleIsRu(locale as string) as boolean
+    return LCase(Left(locale, 2)) = "ru"
+end function
+
+function DKE_DateNames(ru as boolean) as object
+    if ru
+        return {
+            monthsLong: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"],
+            monthsShort: ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."],
+            monthsNarrow: ["Я", "Ф", "М", "А", "М", "И", "И", "А", "С", "О", "Н", "Д"],
+            daysLong: ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"],
+            daysShort: ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
+            daysNarrow: ["В", "П", "В", "С", "Ч", "П", "С"],
+            eraShort: ["до н. э.", "н. э."],
+            eraLong: ["до Рождества Христова", "от Рождества Христова"],
+            eraNarrow: ["до н.э.", "н.э."],
+            am: "AM", pm: "PM",
+            tzShort: "UTC", tzLong: "Всемирное координированное время"
+        }
+    end if
+    return {
+        monthsLong: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+        monthsShort: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+        monthsNarrow: ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"],
+        daysLong: ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+        daysShort: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+        daysNarrow: ["S", "M", "T", "W", "T", "F", "S"],
+        eraShort: ["BC", "AD"],
+        eraLong: ["Before Christ", "Anno Domini"],
+        eraNarrow: ["B", "A"],
+        am: "AM", pm: "PM",
+        tzShort: "UTC", tzLong: "Coordinated Universal Time"
+    }
+end function
+
+' Start of the week containing `ms` (frame-local ms), week starting at weekStartDay (0 = Sunday).
+function DKE_WeekFirstDay(ms as longinteger, weekStartDay as integer) as longinteger
+    wd = DKE_DateParts(ms).dow
+    if wd < weekStartDay
+        off& = weekStartDay - wd - 7
+    else
+        off& = weekStartDay - wd
+    end if
+    return ms + 86400000& * off&
+end function
+
+function DKE_FirstWeekFirstDay(ms as longinteger, weekStartDay as integer) as longinteger
+    p = DKE_DateParts(ms)
+    first& = DKE_MsFromParts(p.year, 1, 1, p.hours, p.minutes, p.seconds, p.millis)
+    return DKE_WeekFirstDay(first&, weekStartDay)
+end function
+
+function DKE_DayDiff(a as longinteger, b as longinteger) as double
+    d# = (a - b) / 86400000#
+    return DK_JsRound(d#)
+end function
+
+function DKE_WeekYear(ms as longinteger, weekStartDay as integer) as object
+    p = DKE_DateParts(ms)
+    firstWeek& = DKE_FirstWeekFirstDay(ms, weekStartDay)
+    nextYear& = DKE_MsFromParts(p.year + 1, p.month, p.day, p.hours, p.minutes, p.seconds, p.millis)
+    nextFirstWeek& = DKE_FirstWeekFirstDay(nextYear&, weekStartDay)
+    year& = p.year
+    week = 0
+    if ms < firstWeek&
+        year& = year& - 1
+        fp = DKE_DateParts(firstWeek&)
+        firstWeek& = DKE_MsFromParts(fp.year - 1, fp.month, fp.day, fp.hours, fp.minutes, fp.seconds, fp.millis)
+        week = DK_JsRound(DKE_DayDiff(DKE_WeekFirstDay(ms, weekStartDay), firstWeek&) / 7#) + 1
+    else if ms >= nextFirstWeek&
+        year& = year& + 1
+        week = 1
+    else
+        week = DK_JsRound(DKE_DayDiff(DKE_WeekFirstDay(ms, weekStartDay), firstWeek&) / 7#) + 1
+    end if
+    return { week: DK_ToLong(week), year: year& }
+end function
+
+function DKE_FormatDate(utcMs as longinteger, format as string, locale as string, isUTC as boolean, weekStartDay as integer) as string
+    offsetMin& = 0
+    if not isUTC then offsetMin& = DKE_LocalOffsetMinutes(utcMs)
+    ms& = utcMs + offsetMin& * 60000&
+    p = DKE_DateParts(ms&)
+    names = DKE_DateNames(DKE_LocaleIsRu(locale))
+    out = ""
+    for each tok in DKE_FormatTokens(format)
+        out = out + DKE_FormatToken(tok, p, ms&, names, offsetMin&, weekStartDay)
+    end for
+    return out
+end function
+
+function DKE_EraYear(year as longinteger) as longinteger
+    if year < 1 then return 1 - year
+    return year
+end function
+
+function DKE_FormatToken(tok as string, p as object, ms as longinteger, names as object, offsetMin as longinteger, weekStartDay as integer) as string
+    if tok = "''" then return "'"
+    c = Left(tok, 1)
+    if c = "'" then return DKE_CleanEscaped(tok)
+    n = Len(tok)
+    padTo = 0
+    if n > 1 then padTo = n
+    padTo2 = 0
+    if n > 2 then padTo2 = n
+    if c = "G"
+        idx = 1
+        if p.year < 1 then idx = 0
+        if n < 4 then return names.eraShort[idx]
+        if n = 5 then return names.eraNarrow[idx]
+        return names.eraLong[idx]
+    else if c = "d"
+        return DKE_PadStart(p.day.ToStr(), padTo)
+    else if c = "D"
+        return DKE_PadStart(p.doy.ToStr(), padTo)
+    else if c = "F"
+        return DKE_PadStart(DK_ToLong(DK_Ceil(p.day / 7#)).ToStr(), padTo)
+    else if c = "M"
+        mi = p.month - 1
+        if n = 1 then return p.month.ToStr()
+        if n = 2 then return DKE_Pad2(p.month)
+        if n = 3 then return names.monthsShort[mi]
+        if n = 5 then return names.monthsNarrow[mi]
+        return names.monthsLong[mi]
+    else if c = "y"
+        y& = DKE_EraYear(p.year)
+        if n = 2 then return DKE_Pad2(y& mod 100)
+        return DKE_PadStart(y&.ToStr(), padTo2)
+    else if c = "Y"
+        y& = DKE_EraYear(DKE_WeekYear(ms, weekStartDay).year)
+        if n = 2 then return (y& mod 100).ToStr()
+        return DKE_PadStart(y&.ToStr(), padTo2)
+    else if c = "u"
+        y& = p.year
+        return DKE_PadStart(y&.ToStr(), padTo)
+    else if c = "E" or (c = "e" and n > 2)
+        if n <= 3 then return names.daysShort[p.dow]
+        if n = 5 then return names.daysNarrow[p.dow]
+        return names.daysLong[p.dow]
+    else if c = "e"
+        wd = p.dow
+        if wd < weekStartDay then wd = wd + 7
+        return DKE_PadStart((wd - weekStartDay + 1).ToStr(), padTo)
+    else if c = "w"
+        return DKE_PadStart(DKE_WeekYear(ms, weekStartDay).week.ToStr(), padTo)
+    else if c = "W"
+        firstDow = DKE_DateParts(DKE_MsFromParts(p.year, p.month, 1, p.hours, p.minutes, p.seconds, p.millis)).dow
+        w = DK_ToLong(DK_Ceil(p.day / 7#))
+        if p.dow < firstDow then w = w + 1
+        return DKE_PadStart(w.ToStr(), padTo)
+    else if c = "H"
+        return DKE_PadStart(p.hours.ToStr(), padTo)
+    else if c = "h"
+        h = p.hours mod 12
+        if h = 0 then h = 12
+        return DKE_PadStart(h.ToStr(), padTo)
+    else if c = "K"
+        return DKE_PadStart((p.hours mod 12).ToStr(), padTo)
+    else if c = "k"
+        h = p.hours
+        if h = 0 then h = 24
+        return DKE_PadStart(h.ToStr(), padTo2)
+    else if c = "a"
+        if p.hours < 12 then return names.am
+        return names.pm
+    else if c = "m"
+        return DKE_PadStart(p.minutes.ToStr(), padTo)
+    else if c = "s"
+        return DKE_PadStart(p.seconds.ToStr(), padTo)
+    else if c = "S"
+        digits = DKE_PadNum(p.millis, 3)
+        res = Left(digits, n)
+        if n > 3 then res = res + String(n - 3, "0")
+        return res
+    else if c = "z"
+        if offsetMin = 0
+            if n = 4 then return names.tzLong
+            return names.tzShort
+        end if
+        return "GMT" + DKE_GmtOffset(offsetMin)
+    else if c = "Z"
+        a& = offsetMin
+        sign = "+"
+        if a& < 0
+            sign = "-"
+            a& = -a&
+        end if
+        return sign + DKE_PadNum((a& \ 60) * 100 + a& mod 60, 4)
+    end if
+    if (Asc(c) >= 65 and Asc(c) <= 90) or (Asc(c) >= 97 and Asc(c) <= 122)
+        throw DKE_Error("Format string contains an unescaped latin alphabet character " + Chr(34) + c + Chr(34))
+    end if
+    return tok
+end function
+
+function DKE_GmtOffset(offsetMin as longinteger) as string
+    sign = "+"
+    a& = offsetMin
+    if a& < 0
+        sign = "-"
+        a& = -a&
+    end if
+    res = sign + (a& \ 60).ToStr()
+    if a& mod 60 <> 0 then res = res + ":" + DKE_Pad2(a& mod 60)
+    return res
+end function

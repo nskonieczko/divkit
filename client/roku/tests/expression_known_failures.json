@@ -1,0 +1,4 @@
+{
+  "description": "Shared expression test cases (test_data/expression_test_data, web platform) that the Roku engine is known to fail. Entries: { \"id\": \"<file>#<case index>\", \"reason\": \"...\" }. scripts/run-expression-tests.js fails on any failure not listed here and reports listed cases that now pass.",
+  "failures": []
+}

@@ -1,0 +1,647 @@
+' DivKit expression parser: a hand-written port of the Web client's PEG grammar
+' (client/web/divkit/src/expressions/expressions.peggy). Alternatives are tried in exactly the
+' same order as the grammar so eager errors ("Incorrect string escape", ...) match.
+'
+' AST nodes are AAs with a `k` kind:
+'   str {v} | num {v: double} | int {v: longinteger} | bool {v} | var {name}
+'   un {op, arg} | cond {test, a, b} | try {test, alt} | tpl {quasis, exprs, quoted}
+'   log {op, l, r} | bin {op, l, r} | call {name, args} | meth {name, obj, args}
+
+' Parses a JSON string value that may contain @{...} expressions. Throws { message } on error.
+function DKE_ParseNoCache(text as string) as object
+    p = { c: text.Split(""), pos: 0, input: text }
+    p.n = p.c.Count()
+    return DKE_PStringContents(p, false)
+end function
+
+' Parses with a bounded cache stored in the global AA (ASTs are immutable once built).
+function DKE_ParseCached(text as string) as object
+    g = GetGlobalAA()
+    cache = g.__dke_parse_cache
+    if cache = invalid
+        cache = CreateObject("roAssociativeArray")
+        cache.SetModeCaseSensitive()
+        g.__dke_parse_cache = cache
+        g.__dke_parse_cache_size = 0
+    end if
+    ast = cache[text]
+    if ast <> invalid then return ast
+    ast = DKE_ParseNoCache(text)
+    if g.__dke_parse_cache_size >= 2000
+        cache.Clear()
+        g.__dke_parse_cache_size = 0
+    end if
+    cache[text] = ast
+    g.__dke_parse_cache_size = g.__dke_parse_cache_size + 1
+    return ast
+end function
+
+function DKE_PTokenizingError(p as object) as object
+    return { message: "Error tokenizing '" + p.input + "'." }
+end function
+
+function DKE_PPeek(p as object, s as string) as boolean
+    n = Len(s)
+    if n = 1
+        return p.pos < p.n and p.c[p.pos] = s
+    end if
+    if p.pos + n > p.n then return false
+    for i = 0 to n - 1
+        if p.c[p.pos + i] <> Mid(s, i + 1, 1) then return false
+    end for
+    return true
+end function
+
+function DKE_PChar(p as object) as string
+    if p.pos < p.n then return p.c[p.pos]
+    return ""
+end function
+
+sub DKE_PWs(p as object)
+    while p.pos < p.n
+        ch = p.c[p.pos]
+        if ch = " " or ch = Chr(9) or ch = Chr(10) or ch = Chr(13)
+            p.pos = p.pos + 1
+        else
+            exit while
+        end if
+    end while
+end sub
+
+function DKE_PIsDigit(ch as string) as boolean
+    return ch >= "0" and ch <= "9" and Len(ch) = 1
+end function
+
+function DKE_PIsIdentStart(ch as string) as boolean
+    if Len(ch) <> 1 then return false
+    return (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") or ch = "_"
+end function
+
+function DKE_PIsIdentChar(ch as string) as boolean
+    return DKE_PIsIdentStart(ch) or DKE_PIsDigit(ch)
+end function
+
+function DKE_PText(p as object, start as integer) as string
+    s = ""
+    for i = start to p.pos - 1
+        s = s + p.c[i]
+    end for
+    return s
+end function
+
+' StringContents / JsonStringContents. inString = true inside '...'.
+function DKE_PStringContents(p as object, inString as boolean) as object
+    list = []
+    while true
+        item = DKE_PStringChar(p, inString)
+        if item = invalid then exit while
+        list.Push(item)
+    end while
+    return DKE_PBuildString(list)
+end function
+
+function DKE_PStringChar(p as object, inString as boolean) as dynamic
+    if p.pos >= p.n then return invalid
+    save = p.pos
+    if DKE_PPeek(p, "@{")
+        p.pos = p.pos + 2
+        DKE_PWs(p)
+        expr = DKE_PExpression(p)
+        if expr <> invalid
+            DKE_PWs(p)
+            if DKE_PPeek(p, "}")
+                p.pos = p.pos + 1
+                return expr
+            end if
+        end if
+        p.pos = save
+        if DKE_PPeek(p, "@{}")
+            p.pos = p.pos + 3
+            return ""
+        end if
+        ' '@{' [^}]+ '}' and a bare '@{' both throw the same tokenizing error
+        throw DKE_PTokenizingError(p)
+    end if
+    ch = p.c[p.pos]
+    if ch = "\"
+        if p.pos + 2 < p.n + 0 and p.c[p.pos + 1] = "@" and p.c[p.pos + 2] = "{"
+            p.pos = p.pos + 3
+            return "@{"
+        end if
+        if p.pos + 1 < p.n
+            esc = p.c[p.pos + 1]
+            if esc = "'" or esc = "\"
+                p.pos = p.pos + 2
+                return esc
+            end if
+            throw { message: "Incorrect string escape" }
+        end if
+        throw DKE_PTokenizingError(p)
+    end if
+    if inString and ch = "'" then return invalid
+    p.pos = p.pos + 1
+    return ch
+end function
+
+function DKE_PBuildString(list as object) as object
+    allStrings = true
+    for each it in list
+        if GetInterface(it, "ifString") = invalid
+            allStrings = false
+            exit for
+        end if
+    end for
+    if allStrings
+        return { k: "str", v: list.Join("") }
+    end if
+    quasis = []
+    exprs = []
+    cur = invalid
+    for each it in list
+        if GetInterface(it, "ifString") <> invalid
+            if cur = invalid then cur = ""
+            cur = cur + it
+        else
+            if cur <> invalid
+                quasis.Push(cur)
+                cur = invalid
+            end if
+            if quasis.Count() = exprs.Count() then quasis.Push("")
+            exprs.Push(it)
+        end if
+    end for
+    if cur <> invalid then quasis.Push(cur)
+    if quasis.Count() = exprs.Count() then quasis.Push("")
+    return { k: "tpl", quasis: quasis, exprs: exprs, quoted: false }
+end function
+
+function DKE_PExpression(p as object) as dynamic
+    expr = DKE_POr(p)
+    if expr = invalid then return invalid
+    save = p.pos
+    DKE_PWs(p)
+    if DKE_PPeek(p, "?")
+        p.pos = p.pos + 1
+        DKE_PWs(p)
+        a = DKE_PExpression(p)
+        if a <> invalid
+            DKE_PWs(p)
+            if DKE_PPeek(p, ":")
+                p.pos = p.pos + 1
+                DKE_PWs(p)
+                b = DKE_PExpression(p)
+                if b <> invalid
+                    return { k: "cond", test: expr, a: a, b: b }
+                end if
+            end if
+        end if
+    end if
+    p.pos = save
+    return expr
+end function
+
+function DKE_POr(p as object) as dynamic
+    head = DKE_PAnd(p)
+    if head = invalid then return invalid
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        if not DKE_PPeek(p, "||")
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + 2
+        DKE_PWs(p)
+        right = DKE_PAnd(p)
+        if right = invalid
+            p.pos = save
+            exit while
+        end if
+        head = { k: "log", op: "||", l: head, r: right }
+    end while
+    return head
+end function
+
+function DKE_PAnd(p as object) as dynamic
+    head = DKE_PEqual(p)
+    if head = invalid then return invalid
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        if not DKE_PPeek(p, "&&")
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + 2
+        DKE_PWs(p)
+        right = DKE_PEqual(p)
+        if right = invalid
+            p.pos = save
+            exit while
+        end if
+        head = { k: "log", op: "&&", l: head, r: right }
+    end while
+    return head
+end function
+
+function DKE_PEqual(p as object) as dynamic
+    head = DKE_PComparison(p)
+    if head = invalid then return invalid
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        op = ""
+        if DKE_PPeek(p, "==")
+            op = "=="
+        else if DKE_PPeek(p, "!=")
+            op = "!="
+        end if
+        if op = ""
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + 2
+        DKE_PWs(p)
+        right = DKE_PComparison(p)
+        if right = invalid
+            p.pos = save
+            exit while
+        end if
+        head = { k: "bin", op: op, l: head, r: right }
+    end while
+    return head
+end function
+
+function DKE_PComparison(p as object) as dynamic
+    head = DKE_PTry(p)
+    if head = invalid then return invalid
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        op = ""
+        if DKE_PPeek(p, ">=")
+            op = ">="
+        else if DKE_PPeek(p, ">")
+            op = ">"
+        else if DKE_PPeek(p, "<=")
+            op = "<="
+        else if DKE_PPeek(p, "<")
+            op = "<"
+        end if
+        if op = ""
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + Len(op)
+        DKE_PWs(p)
+        right = DKE_PTry(p)
+        if right = invalid
+            p.pos = save
+            exit while
+        end if
+        head = { k: "bin", op: op, l: head, r: right }
+    end while
+    return head
+end function
+
+function DKE_PTry(p as object) as dynamic
+    expr = DKE_PSum(p)
+    if expr = invalid then return invalid
+    save = p.pos
+    DKE_PWs(p)
+    if DKE_PPeek(p, "!:")
+        p.pos = p.pos + 2
+        DKE_PWs(p)
+        alt = DKE_PSum(p)
+        if alt <> invalid
+            return { k: "try", test: expr, alt: alt }
+        end if
+    end if
+    p.pos = save
+    return expr
+end function
+
+function DKE_PSum(p as object) as dynamic
+    head = DKE_PFactor(p)
+    if head = invalid then return invalid
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        op = DKE_PChar(p)
+        if op <> "+" and op <> "-"
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + 1
+        DKE_PWs(p)
+        right = DKE_PFactor(p)
+        if right = invalid
+            p.pos = save
+            exit while
+        end if
+        head = { k: "bin", op: op, l: head, r: right }
+    end while
+    return head
+end function
+
+function DKE_PFactor(p as object) as dynamic
+    head = DKE_PUnary(p)
+    if head = invalid then return invalid
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        op = DKE_PChar(p)
+        if op <> "/" and op <> "*" and op <> "%"
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + 1
+        DKE_PWs(p)
+        right = DKE_PUnary(p)
+        if right = invalid
+            p.pos = save
+            exit while
+        end if
+        head = { k: "bin", op: op, l: head, r: right }
+    end while
+    return head
+end function
+
+function DKE_PUnary(p as object) as dynamic
+    save = p.pos
+    ch = DKE_PChar(p)
+    if ch = "-"
+        lit = DKE_PNumber(p)
+        if lit <> invalid then return lit
+        lit = DKE_PInteger(p)
+        if lit <> invalid then return lit
+    end if
+    if ch = "!" or ch = "+" or ch = "-"
+        p.pos = p.pos + 1
+        DKE_PWs(p)
+        nx = DKE_PChar(p)
+        if nx = "+" or nx = "-"
+            throw { message: "Incorrect unary operator" }
+        end if
+        arg = DKE_PMethod(p)
+        if arg <> invalid
+            return { k: "un", op: ch, arg: arg }
+        end if
+        p.pos = save
+    end if
+    return DKE_PMethod(p)
+end function
+
+function DKE_PMethod(p as object) as dynamic
+    head = DKE_PCall(p)
+    if head = invalid then return invalid
+    tail = []
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        if not DKE_PPeek(p, ".")
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + 1
+        DKE_PWs(p)
+        name = DKE_PStrictIdentifier(p)
+        if name = invalid
+            p.pos = save
+            exit while
+        end if
+        DKE_PWs(p)
+        args = invalid
+        save2 = p.pos
+        if DKE_PPeek(p, "(")
+            p.pos = p.pos + 1
+            DKE_PWs(p)
+            a = DKE_PArguments(p)
+            DKE_PWs(p)
+            if DKE_PPeek(p, ")")
+                p.pos = p.pos + 1
+                args = a
+            else
+                p.pos = save2
+            end if
+        end if
+        tail.Push({ name: name, args: args })
+    end while
+    for each el in tail
+        if el.args = invalid then throw { message: "Method expected after ." }
+        head = { k: "meth", name: el.name, obj: head, args: el.args }
+    end for
+    return head
+end function
+
+function DKE_PCall(p as object) as dynamic
+    save = p.pos
+    name = DKE_PStrictIdentifier(p)
+    if name <> invalid
+        DKE_PWs(p)
+        if DKE_PPeek(p, "(")
+            p.pos = p.pos + 1
+            DKE_PWs(p)
+            args = DKE_PArguments(p)
+            DKE_PWs(p)
+            if DKE_PPeek(p, ")")
+                p.pos = p.pos + 1
+                return { k: "call", name: name, args: args }
+            end if
+        end if
+        p.pos = save
+    end if
+    return DKE_PPrimary(p)
+end function
+
+function DKE_PArguments(p as object) as object
+    first = DKE_PExpression(p)
+    if first = invalid then return []
+    list = [first]
+    while true
+        save = p.pos
+        DKE_PWs(p)
+        if not DKE_PPeek(p, ",")
+            p.pos = save
+            exit while
+        end if
+        p.pos = p.pos + 1
+        DKE_PWs(p)
+        e = DKE_PExpression(p)
+        if e = invalid
+            p.pos = save
+            exit while
+        end if
+        list.Push(e)
+    end while
+    return list
+end function
+
+function DKE_PPrimary(p as object) as dynamic
+    r = DKE_PIdentifierOrBoolean(p)
+    if r <> invalid then return r
+    r = DKE_PString(p)
+    if r <> invalid then return r
+    r = DKE_PNumber(p)
+    if r <> invalid then return r
+    r = DKE_PInteger(p)
+    if r <> invalid then return r
+    if DKE_PPeek(p, "(")
+        save = p.pos
+        p.pos = p.pos + 1
+        DKE_PWs(p)
+        e = DKE_PExpression(p)
+        if e <> invalid
+            DKE_PWs(p)
+            if DKE_PPeek(p, ")")
+                p.pos = p.pos + 1
+                return e
+            end if
+        end if
+        p.pos = save
+    end if
+    return invalid
+end function
+
+function DKE_PString(p as object) as dynamic
+    if not DKE_PPeek(p, "'") then return invalid
+    save = p.pos
+    p.pos = p.pos + 1
+    s = DKE_PStringContents(p, true)
+    if DKE_PPeek(p, "'")
+        p.pos = p.pos + 1
+        if s.k = "tpl" then s.quoted = true
+        return s
+    end if
+    p.pos = save
+    return invalid
+end function
+
+function DKE_PStrictIdentifier(p as object) as dynamic
+    if not DKE_PIsIdentStart(DKE_PChar(p)) then return invalid
+    start = p.pos
+    p.pos = p.pos + 1
+    while p.pos < p.n and DKE_PIsIdentChar(p.c[p.pos])
+        p.pos = p.pos + 1
+    end while
+    return DKE_PText(p, start)
+end function
+
+function DKE_PIdentifierOrBoolean(p as object) as dynamic
+    if not DKE_PIsIdentStart(DKE_PChar(p)) then return invalid
+    start = p.pos
+    p.pos = p.pos + 1
+    while p.pos < p.n
+        ch = p.c[p.pos]
+        if DKE_PIsIdentChar(ch)
+            p.pos = p.pos + 1
+        else if ch = "."
+            dotPos = p.pos
+            p.pos = p.pos + 1
+            DKE_PWs(p)
+            isCall = false
+            if DKE_PStrictIdentifier(p) <> invalid
+                DKE_PWs(p)
+                isCall = DKE_PPeek(p, "(")
+            end if
+            p.pos = dotPos
+            if isCall then exit while
+            p.pos = dotPos + 1
+        else
+            exit while
+        end if
+    end while
+    txt = DKE_PText(p, start)
+    if txt.Instr("..") >= 0 or Right(txt, 1) = "."
+        throw { message: "Unexpected token: ." }
+    end if
+    if txt = "true" then return { k: "bool", v: true }
+    if txt = "false" then return { k: "bool", v: false }
+    return { k: "var", name: txt }
+end function
+
+function DKE_PDigits(p as object) as integer
+    count = 0
+    while p.pos < p.n and DKE_PIsDigit(p.c[p.pos])
+        p.pos = p.pos + 1
+        count = count + 1
+    end while
+    return count
+end function
+
+' Optional ( 'e' / 'E' ) ( '+' / '-' )? [0-9]+ ; returns true when consumed.
+function DKE_PExponent(p as object) as boolean
+    save = p.pos
+    ch = DKE_PChar(p)
+    if ch <> "e" and ch <> "E" then return false
+    p.pos = p.pos + 1
+    ch = DKE_PChar(p)
+    if ch = "+" or ch = "-" then p.pos = p.pos + 1
+    if DKE_PDigits(p) = 0
+        p.pos = save
+        return false
+    end if
+    return true
+end function
+
+function DKE_PNumber(p as object) as dynamic
+    save = p.pos
+    if DKE_PPeek(p, "-") then p.pos = p.pos + 1
+    DKE_PDigits(p)
+    if DKE_PPeek(p, ".")
+        p.pos = p.pos + 1
+        if DKE_PDigits(p) > 0
+            DKE_PExponent(p)
+            return { k: "num", v: DK_ParseDouble(DKE_PText(p, save)) }
+        end if
+    end if
+    p.pos = save
+    if DKE_PPeek(p, "-") then p.pos = p.pos + 1
+    if DKE_PDigits(p) > 0 and DKE_PExponent(p)
+        return { k: "num", v: DK_ParseDouble(DKE_PText(p, save)) }
+    end if
+    p.pos = save
+    return invalid
+end function
+
+function DKE_PInteger(p as object) as dynamic
+    save = p.pos
+    if DKE_PPeek(p, "-") then p.pos = p.pos + 1
+    if DKE_PDigits(p) = 0
+        p.pos = save
+        return invalid
+    end if
+    txt = DKE_PText(p, save)
+    v = DKE_ParseLongStrict(txt)
+    if v = invalid
+        throw { message: "Value " + txt + " can't be converted to Integer type." }
+    end if
+    return { k: "int", v: v }
+end function
+
+' Parses an optionally signed decimal integer; invalid when malformed or outside int64.
+function DKE_ParseLongStrict(txt as string) as dynamic
+    neg = false
+    s = txt
+    if Left(s, 1) = "-" or Left(s, 1) = "+"
+        neg = Left(s, 1) = "-"
+        s = Mid(s, 2)
+    end if
+    if s = "" then return invalid
+    for i = 1 to Len(s)
+        if not DKE_PIsDigit(Mid(s, i, 1)) then return invalid
+    end for
+    while Len(s) > 1 and Left(s, 1) = "0"
+        s = Mid(s, 2)
+    end while
+    limit = "9223372036854775807"
+    if neg then limit = "9223372036854775808"
+    if Len(s) > 19 or (Len(s) = 19 and s > limit) then return invalid
+    if neg and s = "9223372036854775808" then return DK_LongMin()
+    r& = 0
+    for i = 1 to Len(s)
+        r& = r& * 10& + (Asc(Mid(s, i, 1)) - 48)
+    end for
+    if neg then r& = -r&
+    return r&
+end function

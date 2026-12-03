@@ -1,0 +1,16 @@
+{
+  "rootDir": "../../src",
+  "files": [
+    "manifest",
+    "source/divkit/**/*",
+    "components/divkit/**/*",
+    "components/sample/**/*",
+    { "src": "../../../test_data/samples/**/*.json", "dest": "pkg_samples" },
+    { "src": "../test-runners/render/source/**/*", "dest": "source" },
+    { "src": "../test-runners/render/components/**/*", "dest": "components/smoke" }
+  ],
+  "stagingDir": "../../build/render-smoke",
+  "retainStagingDir": true,
+  "createPackage": false,
+  "diagnosticFilters": []
+}

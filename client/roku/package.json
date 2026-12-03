@@ -1,0 +1,25 @@
+{
+  "name": "divkit-roku",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DivKit client for Roku (BrightScript + SceneGraph)",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "bsc --project bsconfig.json",
+    "lint": "bslint --project bsconfig.json",
+    "test:unit": "node scripts/run-unit-tests.js",
+    "test:expressions": "node scripts/run-expression-tests.js",
+    "test:integration": "node scripts/run-integration-tests.js",
+    "test:render": "node scripts/run-render-tests.js",
+    "test:network": "node scripts/run-network-tests.js",
+    "test:visuals": "node scripts/tests/DKXShimmerPixels.js && node scripts/run-visual-tests.js",
+    "test:shared": "npm run test:expressions && npm run test:integration && npm run test:render",
+    "test": "npm run lint && npm run test:unit && npm run test:shared && npm run test:network && npm run test:visuals"
+  },
+  "devDependencies": {
+    "@rokucommunity/bslint": "^0.8.47",
+    "brighterscript": "^0.73.8",
+    "brs-node": "^2.7.3",
+    "rooibos-roku": "^5.17.0"
+  }
+}

@@ -1,0 +1,454 @@
+' DivKit SceneGraph renderer: slider, switch, input, select and custom.
+'
+' Roku has no inline text editing or touch: inputs open a keyboard dialog on OK, selects open
+' an option dialog, sliders change by steps on left/right, switches toggle on OK. All values are
+' written through DKV_SetVariable (host.setVariable).
+
+' ---------------------------------------------------------------------------------------------
+' div-slider
+
+function DKV_SliderRange(div as object) as object
+    lo = DKL_NumField(div, "min_value", 0)
+    hi = DKL_NumField(div, "max_value", 100)
+    if hi < lo then hi = lo
+    return { lo: lo, hi: hi }
+end function
+
+function DKV_SliderValue(r as object, div as object, key as string, def as dynamic) as dynamic
+    rg = DKV_SliderRange(div)
+    v = DKV_GetVariable(r, DKL_Get(div, key), def, DKL_StrField(div, "__path"))
+    if not DKL_IsNumber(v) then v = def
+    return DKL_Clamp(v, rg.lo, rg.hi)
+end function
+
+sub DKV_UpdateSlider(r as object, rec as object)
+    div = rec.div
+    ln = rec.layout
+    sl = ln.slider
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    if sl = invalid then return
+    rg = DKV_SliderRange(div)
+    hasSecondary = DKL_IsString(DKL_Get(div, "thumb_secondary_value_variable")) and DKL_IsAA(DKL_Get(div, "thumb_secondary_style"))
+    v1 = DKV_SliderValue(r, div, "thumb_value_variable", rg.lo)
+    v2 = rg.lo
+    if hasSecondary then v2 = DKV_SliderValue(r, div, "thumb_secondary_value_variable", rg.lo)
+    activeLo = DKL_Min(v1, v2)
+    activeHi = DKL_Max(v1, v2)
+    if not hasSecondary
+        activeLo = rg.lo
+        activeHi = v1
+    end if
+    pad = ln.paddings
+    x0 = pad.left
+    cw = ln.contentW
+    cy = pad.top + ln.contentH / 2.0
+    span = rg.hi - rg.lo
+    ' Maps a value to an x coordinate.
+    toX = function(v as dynamic, x0 as dynamic, cw as dynamic, lo as dynamic, span as dynamic) as dynamic
+        if span <= 0 then return x0
+        return x0 + (v - lo) / span * cw
+    end function
+
+    ranges = DKL_Arr(DKL_Get(div, "ranges"))
+    if ranges.Count() = 0 then ranges = [{}]
+    ux = DKV_UnitCtx(r)
+    for each part in ranges
+        s = DKL_NumField(part, "start", rg.lo)
+        e = DKL_NumField(part, "end", rg.hi)
+        m2 = DKL_Insets(ux, DKL_Get(part, "margins"))
+        inactive = sl.trackInactive
+        if DKL_IsAA(DKL_Get(part, "track_inactive_style")) then inactive = DKL_DrawableSize(ux, part.track_inactive_style)
+        active = sl.trackActive
+        if DKL_IsAA(DKL_Get(part, "track_active_style")) then active = DKL_DrawableSize(ux, part.track_active_style)
+        xs = toX(s, x0, cw, rg.lo, span) + m2.left
+        xe = toX(e, x0, cw, rg.lo, span) - m2.right
+        if xe > xs then DKV_DrawShape(r, layer, xs, cy - inactive.h / 2.0, xe - xs, inactive.h, inactive)
+        a0 = DKL_Max(s, activeLo)
+        a1 = DKL_Min(e, activeHi)
+        if a1 > a0
+            ax0 = DKL_Max(xs, toX(a0, x0, cw, rg.lo, span))
+            ax1 = DKL_Min(xe, toX(a1, x0, cw, rg.lo, span))
+            if ax1 > ax0 then DKV_DrawShape(r, layer, ax0, cy - active.h / 2.0, ax1 - ax0, active.h, active)
+        end if
+    end for
+
+    ' Tick marks for every integer value (when not too dense).
+    tickA = DKL_Get(div, "tick_mark_active_style")
+    tickI = DKL_Get(div, "tick_mark_inactive_style")
+    if (DKL_IsAA(tickA) or DKL_IsAA(tickI)) and span > 0 and span <= 100
+        ta = DKL_DrawableSize(ux, tickA)
+        ti = DKL_DrawableSize(ux, tickI)
+        for v = Int(rg.lo) to Int(rg.hi)
+            d = ti
+            if v >= activeLo and v <= activeHi then d = ta
+            if d.drawable <> invalid
+                tx = toX(v, x0, cw, rg.lo, span)
+                DKV_DrawShape(r, layer, tx - d.w / 2.0, cy - d.h / 2.0, d.w, d.h, d)
+            end if
+        end for
+    end if
+
+    thumbs = [{ value: v1, d: sl.thumb, textKey: "thumb_text_style", index: 0 }]
+    if hasSecondary then thumbs.Push({ value: v2, d: sl.thumbSecondary, textKey: "thumb_secondary_text_style", index: 1 })
+    active = rec.ext.activeThumb
+    if active = invalid then active = 0
+    for each t in thumbs
+        d = t.d
+        tx = toX(t.value, x0, cw, rg.lo, span)
+        DKV_DrawShape(r, layer, tx - d.w / 2.0, cy - d.h / 2.0, d.w, d.h, d)
+        if rec.focused and t.index = active and thumbs.Count() > 1
+            fb = r.options.defaultFocusBorder
+            DKV_StrokeRect(layer, DKL_Round(tx - d.w / 2.0 - 2), DKL_Round(cy - d.h / 2.0 - 2), DKL_Round(d.w + 4), DKL_Round(d.h + 4), DKV_Color(DKL_Get(fb, "color", "#FFFFFFFF")), 2, DKV_IntRadii({ tl: d.radius + 2, tr: d.radius + 2, br: d.radius + 2, bl: d.radius + 2 }))
+        end if
+        ts = DKL_Get(div, t.textKey)
+        if DKL_IsAA(ts)
+            style = DKL_TextStyle(ux, ts)
+            style.color = DKL_Get(ts, "text_color", "#FF000000")
+            txt = DKL_FormatNumber(DKL_Round(t.value))
+            off = DKL_Get(ts, "offset")
+            ox = DKL_FixedPx(ux, DKL_Get(off, "x"), 0)
+            oy = DKL_FixedPx(ux, DKL_Get(off, "y"), 0)
+            lbl = CreateObject("roSGNode", "Label")
+            tw = DKV_TextWidth(r, txt, style) + 4
+            lm = DKV_LineMetrics(r, style)
+            DKV_SetupLabel(r, lbl, style, txt, tx - tw / 2.0 + ox, cy - lm.lineHeight / 2.0 + oy, tw, lm.lineHeight, style.color, "center", "center")
+            lbl.wrap = false
+            layer.appendChild(lbl)
+        end if
+    end for
+end sub
+
+' Left/right change the active thumb value; OK switches between thumbs. Returns handled.
+function DKV_SliderKey(r as object, rec as object, key as string) as boolean
+    div = rec.div
+    if not DKL_BoolField(div, "is_enabled", true) then return false
+    hasSecondary = DKL_IsString(DKL_Get(div, "thumb_secondary_value_variable")) and DKL_IsAA(DKL_Get(div, "thumb_secondary_style"))
+    if key = "OK"
+        if hasSecondary
+            if rec.ext.activeThumb = 1
+                rec.ext.activeThumb = 0
+            else
+                rec.ext.activeThumb = 1
+            end if
+            DKV_UpdateSlider(r, rec)
+            return true
+        end if
+        return false
+    end if
+    if key <> "left" and key <> "right" then return false
+    rg = DKV_SliderRange(div)
+    span = rg.hi - rg.lo
+    if span <= 0 then return false
+    stepV = 1
+    steps = r.options.sliderSteps
+    if span > steps then stepV = Int(span / steps + 0.5)
+    dir = 1
+    if key = "left" then dir = -1
+    if r.options.rtl then dir = -dir
+    varKey = "thumb_value_variable"
+    if hasSecondary and rec.ext.activeThumb = 1 then varKey = "thumb_secondary_value_variable"
+    cur = DKV_SliderValue(r, div, varKey, rg.lo)
+    nv = DKL_Clamp(cur + dir * stepV, rg.lo, rg.hi)
+    if nv = cur then return false
+    if not rec.ext.pressing = true
+        rec.ext.pressing = true
+        DKV_FireActions(r, DKL_Get(div, "press_start_actions"), rec.path, "slider_press_start")
+    end if
+    DKV_SetVariable(r, DKL_Get(div, varKey), DKV_SliderNumber(nv), rec.path)
+    DKV_UpdateSliderValue(r, rec)
+    return true
+end function
+
+' Integers are written as LongInteger (DivKit integer variables).
+function DKV_SliderNumber(v as dynamic) as dynamic
+    if v = Int(v) then return Int(v) + 0&
+    return v
+end function
+
+sub DKV_UpdateSliderValue(r as object, rec as object)
+    DKV_UpdateSlider(r, rec)
+end sub
+
+' Fires press_end_actions when the user leaves the slider or releases a key.
+sub DKV_SliderRelease(r as object, rec as object)
+    if rec.ext.pressing = true
+        rec.ext.pressing = false
+        DKV_FireActions(r, DKL_Get(rec.div, "press_end_actions"), rec.path, "slider_press_end")
+    end if
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-switch
+
+sub DKV_UpdateSwitch(r as object, rec as object)
+    div = rec.div
+    ln = rec.layout
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    isOn = DKL_Bool(DKV_GetVariable(r, DKL_Get(div, "is_on_variable"), false, rec.path), false)
+    enabled = DKL_BoolField(div, "is_enabled", true)
+    pad = ln.paddings
+    cw = ln.contentW
+    ch = ln.contentH
+    onColor = DKL_ParseColor(DKL_Get(div, "on_color", "#FF3D79F2"))
+    if onColor = invalid then onColor = DKL_ParseColor("#FF3D79F2")
+    trackH = DKL_Round(ch * 0.6)
+    trackY = pad.top + DKL_Round((ch - trackH) / 2.0)
+    thumbD = DKL_Round(ch)
+    if isOn
+        trackColor = DKV_PackParsed({ a: Int(onColor.a * 0.5), r: onColor.r, g: onColor.g, b: onColor.b })
+        thumbColor = DKV_PackParsed(onColor)
+        thumbX = pad.left + cw - thumbD
+    else
+        trackColor = DKV_Color("#4D000000")
+        thumbColor = DKV_Color("#FFF1F1F1")
+        thumbX = pad.left
+    end if
+    rr = trackH / 2.0
+    DKV_FillRounded(layer, pad.left, trackY, DKL_Round(cw), trackH, trackColor, { tl: rr, tr: rr, br: rr, bl: rr })
+    shadow = DKV_NewNode("Group", { translation: [0, 1], opacity: 0.25 })
+    layer.appendChild(shadow)
+    DKV_Mask(shadow, "dk_circle.png", thumbX, pad.top, thumbD, thumbD, &h000000FF)
+    DKV_Mask(layer, "dk_circle.png", thumbX, pad.top, thumbD, thumbD, thumbColor)
+    if not enabled then layer.opacity = 0.5 else layer.opacity = 1.0
+end sub
+
+sub DKV_ToggleSwitch(r as object, rec as object)
+    div = rec.div
+    if not DKL_BoolField(div, "is_enabled", true) then return
+    name = DKL_Get(div, "is_on_variable")
+    isOn = DKL_Bool(DKV_GetVariable(r, name, false, rec.path), false)
+    DKV_SetVariable(r, name, not isOn, rec.path)
+    DKV_UpdateSwitch(r, rec)
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-input / div-select
+
+function DKV_SelectOptionText(div as object, value as dynamic) as dynamic
+    for each o in DKL_Arr(DKL_Get(div, "options"))
+        if DKL_Get(o, "value") = value
+            t = DKL_Get(o, "text")
+            if DKL_IsString(t) then return t
+            return value
+        end if
+    end for
+    return invalid
+end function
+
+sub DKV_UpdateInput(r as object, rec as object)
+    div = rec.div
+    ln = rec.layout
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    style = DKL_TextStyle(DKV_UnitCtx(r), div, "hint_text")
+    text = ""
+    if rec.type = "select"
+        v = DKV_GetVariable(r, DKL_Get(div, "value_variable"), invalid, rec.path)
+        t = DKV_SelectOptionText(div, v)
+        if t <> invalid then text = t
+    else
+        v = DKV_GetVariable(r, DKL_Get(div, "text_variable"), "", rec.path)
+        if DKL_IsString(v) then text = v
+        if DKL_StrField(div, "keyboard_type") = "password" then text = String(Len(text), "*")
+    end if
+    color = style.color
+    shown = text
+    if text = ""
+        shown = style.text
+        color = DKL_Get(div, "hint_color", "#73000000")
+    end if
+    pad = ln.paddings
+    lbl = CreateObject("roSGNode", "Label")
+    hAlign = DKV_HorizAlign(r, DKL_Get(div, "text_alignment_horizontal", "start"))
+    vAlign = DKV_VertAlign(DKL_Get(div, "text_alignment_vertical", "center"))
+    DKV_SetupLabel(r, lbl, style, shown, pad.left, pad.top, ln.contentW, ln.contentH, color, hAlign, vAlign)
+    multi = rec.type = "input" and DKL_StrField(div, "keyboard_type", "multi_line_text") = "multi_line_text" and DKL_NumField(div, "max_visible_lines", 1) > 1
+    lbl.wrap = multi
+    layer.appendChild(lbl)
+    rec.ext.label = lbl
+    if rec.focused
+        hl = DKL_Get(div, "highlight_color")
+        if hl <> invalid
+            tw = DKL_Min(ln.contentW, DKV_TextWidth(r, text, style))
+            DKV_Rect(layer, pad.left + tw, pad.top + 2, DKL_Max(1, DKL_Round(DKV_Px(r, 1))), DKL_Max(1, ln.contentH - 4), DKV_Color(hl))
+        end if
+    end if
+    if rec.type = "select"
+        ' Drop-down chevron hint.
+        aw = DKL_Round(DKV_Px(r, 4))
+        cx = pad.left + ln.contentW - aw * 2
+        cy = pad.top + ln.contentH / 2.0
+        for i = 0 to aw - 1
+            DKV_Rect(layer, DKL_Round(cx - aw + i), DKL_Round(cy - aw / 2.0 + i), DKL_Max(1, (aw - i) * 2), 1, DKV_Color(color))
+        end for
+    end if
+end sub
+
+function DKV_InputEnabled(rec as object) as boolean
+    if rec.type = "select" then return DKL_Arr(DKL_Get(rec.div, "options")).Count() > 0
+    return DKL_BoolField(rec.div, "is_enabled", true)
+end function
+
+' Opens the platform dialog for an input or select.
+sub DKV_OpenInputDialog(r as object, rec as object)
+    scene = DKV_Scene(r)
+    if scene = invalid then return
+    div = rec.div
+    dlg = invalid
+    if rec.type = "select"
+        texts = []
+        for each o in DKL_Arr(DKL_Get(div, "options"))
+            t = DKL_Get(o, "text")
+            if not DKL_IsString(t) then t = DKL_StrField(o, "value", "")
+            texts.Push(t)
+        end for
+        dlg = CreateObject("roSGNode", "StandardMessageDialog")
+        if dlg = invalid then dlg = CreateObject("roSGNode", "Dialog")
+        if dlg = invalid then return
+        dlg.title = DKL_StrField(div, "hint_text", "")
+        dlg.buttons = texts
+    else
+        dlg = CreateObject("roSGNode", "StandardKeyboardDialog")
+        if dlg = invalid then dlg = CreateObject("roSGNode", "KeyboardDialog")
+        if dlg = invalid then return
+        dlg.title = DKL_StrField(div, "hint_text", "")
+        dlg.buttons = ["OK", "Cancel"]
+        cur = DKV_GetVariable(r, DKL_Get(div, "text_variable"), "", rec.path)
+        if not DKL_IsString(cur) then cur = ""
+        kt = DKL_StrField(div, "keyboard_type", "multi_line_text")
+        if dlg.hasField("text") then dlg.text = cur
+        if dlg.hasField("keyboardDomain")
+            domain = "generic"
+            if kt = "email" then domain = "email"
+            if kt = "uri" then domain = "url"
+            if kt = "number" or kt = "phone" then domain = "numeric"
+            if kt = "password" then domain = "password"
+            dlg.keyboardDomain = domain
+        end if
+        if dlg.hasField("textEditBox") and dlg.textEditBox <> invalid
+            tb = dlg.textEditBox
+            if dlg.hasField("text") = false then tb.text = cur
+            if kt = "password" and tb.hasField("secureMode") then tb.secureMode = true
+            maxLen = DKL_NumField(div, "max_length", 0)
+            if maxLen > 0 and tb.hasField("maxTextLength") then tb.maxTextLength = maxLen
+        else if dlg.hasField("keyboard") and dlg.keyboard <> invalid and dlg.keyboard.textEditBox <> invalid
+            tb = dlg.keyboard.textEditBox
+            tb.text = cur
+            if kt = "password" then tb.secureMode = true
+            maxLen = DKL_NumField(div, "max_length", 0)
+            if maxLen > 0 then tb.maxTextLength = maxLen
+        end if
+    end if
+    dlg.id = rec.uid + "_dlg"
+    dlg.observeField("buttonSelected", "DKV_OnDialogButton")
+    r.dialog = { node: dlg, uid: rec.uid }
+    scene.dialog = dlg
+    if rec.type = "input" and rec.ext.cursorPosition <> invalid then DKV_ApplyDialogCursor(r, rec)
+    DKV_ViewEvent(r, "dialog_open", rec.path, invalid)
+end sub
+
+function DKV_SetCursor(r as object, rec as object, position as dynamic) as boolean
+    if rec.type <> "input" or not DKL_IsAA(position) then return false
+    if DKL_StrField(position, "type") <> "absolute" or not DKL_IsNumber(position.start) then return false
+    if position.end <> invalid and position.end <> position.start
+        if DKV_HasFn(r.host, "onError") then r.host.onError("Roku keyboards do not expose range selection")
+        return false
+    end if
+    text = DKV_GetVariable(r, DKL_Get(rec.div, "text_variable"), "", rec.path)
+    if not DKL_IsString(text) then text = ""
+    rec.ext.cursorPosition = Int(DKL_Clamp(position.start, 0, Len(text)))
+    if r.dialog <> invalid and r.dialog.uid = rec.uid then return DKV_ApplyDialogCursor(r, rec)
+    return true
+end function
+
+function DKV_ApplyDialogCursor(r as object, rec as object) as boolean
+    dialog = r.dialog.node
+    textBox = invalid
+    if dialog.hasField("textEditBox") then textBox = dialog.textEditBox
+    if textBox = invalid and dialog.hasField("keyboard")
+        keyboard = dialog.keyboard
+        if keyboard <> invalid and keyboard.hasField("textEditBox") then textBox = keyboard.textEditBox
+    end if
+    if textBox = invalid then return false
+    if not textBox.hasField("cursorPosition") then return false
+    textBox.cursorPosition = rec.ext.cursorPosition
+    return true
+end function
+
+function DKV_Scene(r as object) as dynamic
+    if r.root = invalid then return invalid
+    return r.root.getScene()
+end function
+
+function DKV_DialogText(dlg as object) as string
+    if dlg.hasField("text") and DKL_IsString(dlg.text) then return dlg.text
+    if dlg.hasField("textEditBox") and dlg.textEditBox <> invalid then return dlg.textEditBox.text
+    if dlg.hasField("keyboard") and dlg.keyboard <> invalid then return dlg.keyboard.text
+    return ""
+end function
+
+sub DKV_OnDialogButton(event as object)
+    r = m.dkv
+    if r = invalid or r.dialog = invalid then return
+    dlg = r.dialog.node
+    rec = r.uids[r.dialog.uid]
+    idx = event.getData()
+    if rec <> invalid
+        div = rec.div
+        if rec.type = "select"
+            opts = DKL_Arr(DKL_Get(div, "options"))
+            if idx >= 0 and idx < opts.Count() then DKV_SetVariable(r, DKL_Get(div, "value_variable"), DKL_Get(opts[idx], "value"), rec.path)
+        else if idx = 0
+            DKV_SetVariable(r, DKL_Get(div, "text_variable"), DKV_DialogText(dlg), rec.path)
+            DKV_FireActions(r, DKL_Get(div, "enter_key_actions"), rec.path, "enter")
+        end if
+    end if
+    DKV_CloseDialog(r)
+    if rec <> invalid then DKV_UpdateInput(r, rec)
+end sub
+
+sub DKV_CloseDialog(r as object)
+    if r.dialog = invalid then return
+    dlg = r.dialog.node
+    r.dialog = invalid
+    dlg.unobserveField("buttonSelected")
+    if dlg.hasField("close") then dlg.close = true
+    scene = DKV_Scene(r)
+    if scene <> invalid and scene.dialog <> invalid and scene.dialog.isSameNode(dlg) then scene.dialog = invalid
+    if r.eventNode <> invalid then r.eventNode.setFocus(true)
+    DKV_ViewEvent(r, "dialog_close", "", invalid)
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-custom
+
+sub DKV_UpdateCustom(r as object, rec as object, pass as object)
+    div = rec.div
+    ext = rec.ext
+    host = r.host
+    sig = FormatJson({ t: DKL_Get(div, "custom_type"), p: DKL_Get(div, "custom_props") })
+    if ext.customSig <> sig
+        ext.customSig = sig
+        layer = DKV_TypeLayer(rec)
+        DKV_ClearGroup(layer)
+        ext.customNode = invalid
+        if host <> invalid and DKV_HasFn(host, "createCustom")
+            node = host.createCustom(div, rec.w, rec.h)
+            if type(node) = "roSGNode"
+                ext.customNode = node
+                layer.appendChild(node)
+            end if
+        end if
+    end if
+    if ext.customNode <> invalid
+        n = ext.customNode
+        if n.hasField("width") then n.width = rec.w
+        if n.hasField("height") then n.height = rec.h
+        if host <> invalid and DKV_HasFn(host, "updateCustom") then host.updateCustom(n, div, rec.w, rec.h)
+        DKV_SyncChildren(r, rec, rec.kids, [], pass)
+        return
+    end if
+    DKV_SyncChildren(r, rec, rec.kids, rec.layout.children, pass)
+end sub

@@ -1,0 +1,538 @@
+sub init()
+    m.card = invalid
+    m.dkv = invalid
+    m.host = {
+        owner: m.top, card: invalid, renderer: invalid,
+        invalidate: DKVH_Invalidate, viewAction: DKVH_ViewAction, onError: DKVH_Error,
+        onActions: DKVH_Actions, setVariable: DKVH_SetVariable, getVariable: DKVH_GetVariable,
+        setScopedVariable: DKVH_SetScopedVariable, getScopedVariable: DKVH_GetScopedVariable,
+        onViewEvent: DKVH_Event, createCustom: DKVH_CreateCustom, updateCustom: DKVH_UpdateCustom,
+        resolveDiv: DKVH_ResolveTooltip, onExtension: DKVH_Extension,
+        prepareDiv: DKVH_PrepareDiv, syncRecord: DKVH_SyncRecord, detachRecord: DKVH_DetachRecord,
+        onExtensionKey: DKVH_ExtensionKey, evaluateExtension: DKVH_EvaluateExtension,
+        flushExtensions: DKVH_FlushExtensions, loadExtensionJson: DKVH_LoadExtensionJson,
+        renderShimmer: DKVH_RenderShimmer, cancelShimmer: DKVH_CancelShimmer,
+        shimmerPresented: DKVH_ShimmerPresented, releaseShimmer: DKVH_ReleaseShimmer
+    }
+    m.host.requests = DK_Dict()
+    m.host.nextRequest = 0
+    m.host.assetRevision = 0
+    m.rendering = false
+    m.renderAgain = false
+    m.host.globalSource = m.global
+    if m.global <> invalid and not m.global.hasField("divkitVariables") then m.global.addFields({ divkitVariables: {} })
+    if m.global <> invalid and not m.global.hasField("divkitClipboard") then m.global.addFields({ divkitClipboard: "" })
+    m.renderTimer = CreateObject("roSGNode", "Timer")
+    m.renderTimer.duration = 0.001
+    m.renderTimer.observeField("fire", "DKVH_Render")
+    m.top.appendChild(m.renderTimer)
+    m.tickTimer = CreateObject("roSGNode", "Timer")
+    m.tickTimer.duration = 0.016
+    m.tickTimer.repeat = true
+    m.tickTimer.observeField("fire", "DKVH_Tick")
+    m.top.appendChild(m.tickTimer)
+    m.host.renderTimer = m.renderTimer
+    m.elapsed = CreateObject("roTimespan")
+end sub
+
+function DKVH_RenderShimmer(job as object, path as string, requestId as integer) as boolean
+    r = m.renderer
+    if r = invalid then return false
+    rec = r.nodes[path]
+    if rec = invalid then return false
+    completion = { path: path, requestId: requestId, handler: DKVH_ShimmerResponse }
+    id = DKV_StartVisual(r, r.root, job, 0, 0, rec.uid, "shimmer", completion)
+    return id <> invalid
+end function
+
+function DKVH_ShimmerResponse(r as object, entry as object, response as object) as boolean
+    return DKX_ShimmerLoaded(r, entry.completion.path, entry.completion.requestId, response.uri, response.error)
+end function
+
+sub DKVH_CancelShimmer(path as string, requestId as integer)
+    DKVH_ClearShimmers(m.renderer, path, invalid, requestId)
+end sub
+
+sub DKVH_ShimmerPresented(path as string, requestId as integer)
+    DKVH_ClearShimmers(m.renderer, path, requestId, invalid)
+end sub
+
+sub DKVH_ReleaseShimmer(path as string)
+    DKVH_ClearShimmers(m.renderer, path, invalid, invalid)
+end sub
+
+sub DKVH_ClearShimmers(r as dynamic, path as string, exceptId as dynamic, onlyId as dynamic)
+    if r = invalid then return
+    if not DKL_IsAA(r.visuals) then return
+    for each id in r.visuals.Keys()
+        entry = r.visuals[id]
+        if entry.kind = "shimmer" and DKL_IsAA(entry.completion)
+            completion = entry.completion
+            if completion.path = path and (exceptId = invalid or completion.requestId <> exceptId) and (onlyId = invalid or completion.requestId = onlyId)
+                DKV_CancelVisual(r, id)
+            end if
+        end if
+    end for
+end sub
+
+sub onJsonChanged()
+    try
+        DKVH_Load(DK_JsonParse(m.top.json))
+    catch e
+        DKVH_FailLoad(DKE_ErrMessage(e))
+    end try
+end sub
+
+sub onDataChanged()
+    if m.top.data <> invalid then DKVH_Load(m.top.data)
+end sub
+
+sub DKVH_FailLoad(message as string)
+    dispose()
+    m.top.error = { message: message }
+end sub
+
+sub DKVH_Load(data as object)
+    dispose()
+    try
+        cardId = m.top.cardId
+        if cardId = "" then cardId = DKR_IdString(data.card.log_id)
+        m.host.store = DKR_CreatePersistentStore(cardId)
+        m.host.globals = DKR_CreateGlobalVariables([])
+        if m.host.globalSource <> invalid
+            DKVH_ImportGlobals(m.host.globals, m.host.globalSource.divkitVariables)
+            m.host.globals.source = m.host.globalSource
+            m.host.globals.onChange = DKVH_GlobalPublished
+            m.host.globalSource.observeField("divkitVariables", "DKVH_GlobalsChanged")
+        end if
+        m.card = DKR_CreateCard(data, m.host)
+        m.host.card = m.card
+        options = {}
+        if m.top.options <> invalid then options.Append(m.top.options)
+        options.width = m.top.width
+        options.height = m.top.height
+        m.dkv = DKV_Create(m.top, m.host, options)
+        m.dkv.eventNode = m.top
+        m.host.renderer = m.dkv
+        DKVH_Render()
+        m.elapsed.Mark()
+        m.tickTimer.control = "start"
+    catch e
+        DKVH_FailLoad(DKE_ErrMessage(e))
+    end try
+end sub
+
+sub dispose()
+    if m.tickTimer <> invalid then m.tickTimer.control = "stop"
+    if m.renderTimer <> invalid then m.renderTimer.control = "stop"
+    if m.dkv <> invalid then DKV_Destroy(m.dkv)
+    if m.card <> invalid then m.card.destroy()
+    m.dkv = invalid
+    m.card = invalid
+    if m.host <> invalid
+        for each id in m.host.requests.Keys()
+            DKVH_RemoveRequest(m.host, id, true)
+        end for
+        m.host.requests.Clear()
+        if m.host.globalSource <> invalid then m.host.globalSource.unobserveField("divkitVariables")
+        m.host.globals = invalid
+        m.host.card = invalid
+        m.host.renderer = invalid
+    end if
+end sub
+
+sub onGlobalVariablesChanged()
+    try
+        source = m.host.globalSource
+        if source = invalid then throw DKE_Error("SceneGraph global variables are unavailable")
+        values = DKR_Copy(source.divkitVariables)
+        for each name in m.top.globalVariables.Keys()
+            entry = m.top.globalVariables[name]
+            typed = DKR_Convert(entry.type, entry.value, false)
+            if typed.t = "error" then throw DKE_Error(typed.v)
+            if values.DoesExist(name) and values[name].type <> typed.t then throw DKE_Error("Global variable type cannot change: " + name)
+            values[name] = { type: typed.t, value: DKE_TypedToJson(typed) }
+        end for
+        source.divkitVariables = values
+    catch e
+        m.top.error = { message: DKE_ErrMessage(e) }
+    end try
+end sub
+
+sub DKVH_ImportGlobals(globals as object, values as object)
+    globals.importValues(values)
+end sub
+
+sub DKVH_GlobalsChanged(event as object)
+    if m.host.globals = invalid then return
+    try
+        DKVH_ImportGlobals(m.host.globals, event.getData())
+    catch e
+        m.top.error = { message: DKE_ErrMessage(e) }
+    end try
+end sub
+
+sub DKVH_GlobalPublished(name as string, typed as object)
+    values = DKR_Copy(m.source.divkitVariables)
+    for each variable in m.vars.Keys()
+        value = m.vars[variable]
+        values[variable] = { type: value.t, value: DKE_TypedToJson(value) }
+    end for
+    if DK_JsonStringify(m.source.divkitVariables) = DK_JsonStringify(values) then return
+    m.source.divkitVariables = values
+end sub
+
+sub DKVH_Render()
+    if m.card = invalid or m.dkv = invalid then return
+    if m.rendering
+        m.renderAgain = true
+        return
+    end if
+    m.rendering = true
+    try
+        changed = true
+        iterations = 0
+        while changed and iterations < 8
+            m.renderAgain = false
+            before = m.card.revision
+            beforeAssets = m.host.assetRevision
+            DKV_Render(m.dkv, m.card.resolve())
+            changed = m.card.revision <> before or m.host.assetRevision <> beforeAssets
+            for each path in m.dkv.nodes.Keys()
+                record = m.dkv.nodes[path]
+                if not record.removing and DK_IsDict(record.div.layout_provider)
+                    if DKR_LayoutFeedback(m.card, path, record.div.layout_provider, record.w, record.h, m.dkv.options.scale) then changed = true
+                end if
+            end for
+            if m.renderAgain then changed = true
+            iterations++
+        end while
+        if changed then DKR_Error(m.card, "Recursive layout in layout_provider")
+        m.renderTimer.control = "stop"
+    catch e
+        m.top.error = { message: DKE_ErrMessage(e) }
+    end try
+    m.rendering = false
+end sub
+
+sub DKVH_Tick()
+    elapsed = m.elapsed.TotalMilliseconds()
+    m.elapsed.Mark()
+    if m.card <> invalid
+        if m.dkv <> invalid and (m.card.running.Count() > 0 or m.card.timers.Count() > 0) then DKX_ResetFeedback(m.dkv)
+        m.card.advance(elapsed)
+    end if
+    if m.dkv <> invalid and m.top.extensionFactory = invalid then DKX_Tick(m.dkv, elapsed / 1000#)
+end sub
+
+sub onSizeChanged()
+    if m.dkv = invalid then return
+    DKX_ResetFeedback(m.dkv)
+    DKV_SetSize(m.dkv, m.top.width, m.top.height)
+    DKVH_Render()
+end sub
+
+sub onOptionsChanged()
+    if m.dkv = invalid or m.top.options = invalid then return
+    DKX_ResetFeedback(m.dkv)
+    m.dkv.options.Append(m.top.options)
+    DKVH_Render()
+end sub
+
+sub onPatchChanged()
+    if m.dkv <> invalid then DKX_ResetFeedback(m.dkv)
+    if m.card <> invalid and m.top.patch <> invalid then m.card.applyPatch(m.top.patch)
+end sub
+
+sub DKVH_Invalidate()
+    m.renderTimer.control = "start"
+end sub
+
+sub DKVH_Error(message as string)
+    m.owner.error = { message: message }
+end sub
+
+sub DKVH_Actions(actions as object, path as string, kind as string)
+    if m.renderer <> invalid then DKX_ResetFeedback(m.renderer)
+    m.owner.action = { actions: actions, path: path, kind: kind }
+    if m.card <> invalid then m.card.handleActions(actions, path)
+end sub
+
+sub DKVH_ViewAction(action as object, path as string)
+    handled = false
+    if action.type = "download" or action.type = "submit"
+        handled = DKVH_StartRequest(m, action, path)
+    else if m.owner.actionHandler <> invalid
+        handled = m.owner.actionHandler.callFunc("handleAction", { action: action, path: path }) = true
+    end if
+    if not handled and action.type = "extension_action" and m.owner.extensionFactory <> invalid
+        args = { action: action, path: path }
+        if m.renderer <> invalid and DK_IsString(action["__target_path"])
+            rec = m.renderer.nodes[action["__target_path"]]
+            if rec <> invalid then args.node = rec.group
+        end if
+        m.owner.extensionFactory.callFunc("onAction", args)
+        handled = true
+    end if
+    if not handled and action.type = "extension_action" and m.renderer <> invalid and m.owner.extensionFactory = invalid then handled = DKX_HandleAction(m.renderer, action, path)
+    if not handled and m.renderer <> invalid and DK_IsString(action.type) then handled = DKV_ViewAction(m.renderer, action.type, action)
+    if not handled and action.type = "copy_to_clipboard"
+        if not DK_IsDict(action.content) or not DK_IsString(action.content.value) then throw DKE_Error("Incorrect clipboard content")
+        m.owner.clipboard = action.content.value
+        if m.globalSource <> invalid then m.globalSource.divkitClipboard = action.content.value
+        handled = true
+        m.onViewEvent("clipboard_copied", path, { scope: "channel", value: action.content.value })
+    else if not handled and action.type = "haptic"
+        DKR_Error(m.card, "Haptic feedback is unavailable on Roku; provide an actionHandler for external hardware")
+    end if
+    m.owner.action = { action: action, path: path, handled: handled }
+end sub
+
+function DKVH_StartRequest(host as object, action as object, path as string) as boolean
+    try
+        request = DKR_PrepareRequest(host.card, action, path)
+        host.nextRequest++
+        id = host.nextRequest.ToStr()
+        request.id = id
+        host.requests[id] = { action: action, path: path }
+        handler = host.owner.actionHandler
+        if handler <> invalid
+            if handler.callFunc("handleAction", { action: action, path: path, request: request, id: id, callback: host.owner }) = true then return true
+        end if
+        DKVH_RunRequest(host, id, request)
+        return true
+    catch e
+        if id <> invalid then DKVH_RemoveRequest(host, id, true)
+        DKR_CompleteRequest(host.card, action, path, { error: DKE_ErrMessage(e) })
+        return false
+    end try
+end function
+
+sub DKVH_RunRequest(host as object, id as string, request as object)
+    task = CreateObject("roSGNode", "DKNetworkTask")
+    if task = invalid then throw DKE_Error("Cannot create network Task")
+    host.requests[id].task = task
+    task.observeField("response", "DKVH_OnNetwork")
+    host.owner.appendChild(task)
+    task.request = request
+    task.control = "RUN"
+end sub
+
+sub DKVH_RemoveRequest(host as object, id as string, cancel as boolean)
+    pending = host.requests[id]
+    if pending = invalid then return
+    if pending.task <> invalid
+        pending.task.unobserveField("response")
+        if cancel then pending.task.control = "STOP"
+        host.owner.removeChild(pending.task)
+    end if
+    host.requests.Delete(id)
+end sub
+
+function DKVH_LoadExtensionJson(url as string, path as string) as boolean
+    try
+        request = DKR_PrepareRequest(m.card, { type: "download", url: url }, path)
+        m.nextRequest++
+        id = m.nextRequest.ToStr()
+        request.id = id
+        m.requests[id] = { kind: "extension_json", url: url, path: path }
+        handler = m.owner.actionHandler
+        if handler <> invalid
+            if handler.callFunc("handleAction", { action: { type: "load_extension_json", url: url }, path: path, request: request, id: id, callback: m.owner }) = true then return true
+        end if
+        DKVH_RunRequest(m, id, request)
+        return true
+    catch e
+        if id <> invalid then DKVH_RemoveRequest(m, id, true)
+        error = DKE_ErrMessage(e)
+        DKR_Error(m.card, error)
+        DKX_JsonLoaded(m.renderer, url, "", error)
+        return false
+    end try
+end function
+
+sub DKVH_OnNetwork(event as object)
+    completeHostAction(event.getData())
+end sub
+
+function completeHostAction(response as object) as boolean
+    pending = m.host.requests[response.id]
+    if pending = invalid or m.card = invalid then return false
+    DKVH_RemoveRequest(m.host, response.id, false)
+    if pending.kind = "extension_json"
+        error = ""
+        if DK_IsString(response.error) then error = response.error
+        if error = ""
+            if not DK_IsNumberType(response.status)
+                error = "Missing HTTP response status"
+            else if response.status < 200 or response.status >= 300
+                error = "HTTP " + response.status.ToStr()
+            end if
+        end if
+        if error <> "" then DKR_Error(m.card, error)
+        body = ""
+        if DK_IsString(response.body) then body = response.body
+        DKX_ResetFeedback(m.dkv)
+        m.host.assetRevision++
+        DKX_JsonLoaded(m.dkv, pending.url, body, error)
+        DKVH_Render()
+        m.host.onViewEvent("extension_loaded", pending.path, { url: pending.url, success: error = "" })
+        return error = ""
+    end if
+    success = DKR_CompleteRequest(m.card, pending.action, pending.path, response)
+    DKVH_Render()
+    m.host.onViewEvent("network_complete", pending.path, { type: pending.action.type, success: success, status: response.status })
+    return success
+end function
+
+sub DKVH_Extension(kind as string, extension as object, node as object, div as object, path as string)
+    factory = m.owner.extensionFactory
+    if factory = invalid
+        if DKX_Supports(extension.id) then return
+        if kind = "attach" then m.owner.error = { message: "No factory registered for extension: " + DKR_IdString(extension.id) }
+        return
+    end if
+    factory.callFunc(kind, { extension: extension, node: node, div: div, path: path })
+end sub
+
+function DKVH_PrepareDiv(div as object) as object
+    if m.owner.extensionFactory <> invalid then return div
+    return DKX_PrepareDiv(m.renderer, div)
+end function
+
+sub DKVH_SyncRecord(record as object)
+    if m.owner.extensionFactory = invalid then DKX_Sync(m.renderer, record)
+end sub
+
+sub DKVH_FlushExtensions()
+    if m.owner.extensionFactory = invalid then DKX_Flush(m.renderer)
+end sub
+
+sub DKVH_DetachRecord(record as object)
+    DKX_Detach(m.renderer, record)
+end sub
+
+function DKVH_ExtensionKey(key as string, press as boolean) as boolean
+    if m.owner.extensionFactory <> invalid then return false
+    return DKX_HandleKey(m.renderer, key, press)
+end function
+
+function DKVH_EvaluateExtension(value as dynamic, path as string) as dynamic
+    return DKR_EvaluateObject(m.card, value, DKR_Scope(m.card, path), true)
+end function
+
+sub DKVH_SetVariable(name as string, value as dynamic)
+    if m.card <> invalid then m.card.setVariable(name, value)
+end sub
+
+function DKVH_GetVariable(name as string) as dynamic
+    if m.card = invalid then return invalid
+    return DKE_TypedToJson(m.card.getVariable(name))
+end function
+
+sub DKVH_SetScopedVariable(name as string, value as dynamic, path as string)
+    if m.card <> invalid then m.card.setVariable(name, value, path)
+end sub
+
+function DKVH_GetScopedVariable(name as string, path as string) as dynamic
+    if m.card = invalid then return invalid
+    return DKE_TypedToJson(m.card.getVariable(name, path))
+end function
+
+function DKVH_Event(name as string, path as string, data as dynamic) as object
+    if name = "tooltip_hidden" and m.card <> invalid then DKR_SetScopeActive(m.card, "~tt/" + data.id, false)
+    if name = "tab_selected" and m.card <> invalid
+        key = path + "/tab"
+        if m.card.states[key] <> data.item
+            m.card.states[key] = data.item
+            DKR_BuildActive(m.card)
+            DKR_CheckTriggers(m.card, true)
+            m.invalidate()
+        end if
+    end if
+    m.owner.event = { name: name, path: path, data: data }
+    return m.owner
+end function
+
+function DKVH_CreateCustom(div as object, width as dynamic, height as dynamic) as dynamic
+    factory = m.owner.customFactory
+    if factory = invalid then return invalid
+    return factory.callFunc("createCustom", { div: div, width: width, height: height })
+end function
+
+sub DKVH_UpdateCustom(node as object, div as object, width as dynamic, height as dynamic)
+    factory = m.owner.customFactory
+    if factory <> invalid then factory.callFunc("updateCustom", { node: node, div: div, width: width, height: height })
+end sub
+
+function DKVH_ResolveTooltip(div as object, path as string) as object
+    parent = m.card.root
+    for each key in m.renderer.tooltips
+        tooltip = m.renderer.tooltips[key]
+        if path = "~tt/" + key then parent = DKR_Scope(m.card, tooltip.anchorPath)
+    end for
+    resolved = DKR_BuildDiv(m.card, div, parent, path)
+    DKR_CheckTriggers(m.card, true)
+    return DKR_ResolveDiv(m.card, resolved, parent)
+end function
+
+function execAction(args as object) as boolean
+    if m.card = invalid then return false
+    DKX_ResetFeedback(m.dkv)
+    path = ""
+    if DK_IsString(args.path) then path = args.path
+    action = args.action
+    if action = invalid then action = args
+    m.card.handleAction(action, path)
+    DKVH_Render()
+    return true
+end function
+
+function setVariableValue(args as object) as boolean
+    if m.card = invalid then return false
+    DKX_ResetFeedback(m.dkv)
+    path = ""
+    if DK_IsString(args.path) then path = args.path
+    m.card.setVariable(args.name, args.value, path)
+    DKVH_Render()
+    return true
+end function
+
+function getVariableValue(args as object) as dynamic
+    if m.card = invalid then return invalid
+    path = ""
+    if DK_IsString(args.path) then path = args.path
+    return m.card.getVariable(args.name, path)
+end function
+
+function applyPatch(patch as object) as boolean
+    if m.card = invalid then return false
+    DKX_ResetFeedback(m.dkv)
+    ok = m.card.applyPatch(patch)
+    DKVH_Render()
+    return ok
+end function
+
+function getStats() as object
+    if m.dkv = invalid then return { records: 0 }
+    return DKV_Stats(m.dkv)
+end function
+
+function getErrors() as object
+    if m.card = invalid then return [m.top.error]
+    return m.card.getErrors()
+end function
+
+function accessibilityTree() as dynamic
+    if m.dkv = invalid then return invalid
+    return DKV_AccessibilityTree(m.dkv)
+end function
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if m.dkv = invalid then return false
+    return DKV_HandleKey(m.dkv, key, press)
+end function
+
+function handleKey(args as object) as boolean
+    return onKeyEvent(args.key, args.press = true)
+end function

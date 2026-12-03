@@ -1,0 +1,252 @@
+import "pkg:/components/divkit/render/DKXShimmerRender.bs"
+import "pkg:/components/divkit/render/DKVGifDecoder.bs"
+
+' Async hosts implement renderShimmer(job,path,id)->boolean and complete via
+' DKX_ShimmerLoaded. cancelShimmer(path,id) cancels pending work;
+' shimmerPresented(path,id) releases older decoded-frame leases, and
+' releaseShimmer(path) releases all record leases on detach. Host Task files
+' remain host-owned, including ignored/stale completions.
+sub DKXS_Attach(r as object, rec as object)
+    if rec.dkxShimmer <> invalid then return
+    if r.dkxShimmerTime = invalid then r.dkxShimmerTime = 0#
+    state = {
+        layer: DKV_NewNode("Group"), poster: DKV_NewNode("Poster")
+        time: r.dkxShimmerTime, files: [], pending: invalid, completedKey: ""
+    }
+    state.poster.loadDisplayMode = "noScale"
+    if r.host.owner <> invalid then state.poster.observeField("loadStatus", "DKXS_OnPosterStatus")
+    state.layer.appendChild(state.poster)
+    target = rec.content
+    if target = invalid then target = rec.group
+    target.appendChild(state.layer)
+    rec.dkxShimmer = state
+end sub
+
+sub DKXS_Detach(r as object, rec as object)
+    state = rec.dkxShimmer
+    if state = invalid then return
+    if state.pending <> invalid and DKV_HasFn(r.host, "cancelShimmer") then r.host.cancelShimmer(rec.path, state.pending.id)
+    if DKV_HasFn(r.host, "releaseShimmer") then r.host.releaseShimmer(rec.path)
+    DKXS_RestorePreview(state, rec.ext.loaded = true or DKXS_SourceReady(rec))
+    if state.layer.getParent() <> invalid then state.layer.getParent().removeChild(state.layer)
+    for each uri in state.files
+        DeleteFile(uri)
+    end for
+    rec.dkxShimmer = invalid
+end sub
+
+sub DKXS_RestorePreview(state as object, loaded = false as boolean)
+    if state.hiddenPlaceholder <> invalid
+        state.hiddenPlaceholder.visible = state.placeholderWasVisible
+        state.hiddenPlaceholder = invalid
+    end if
+    if state.hiddenPreview <> invalid
+        state.hiddenPreview.visible = state.previewWasVisible and not loaded
+        state.hiddenPreview = invalid
+    end if
+end sub
+
+sub DKXS_Draw(r as object, rec as object)
+    state = rec.dkxShimmer
+    reference = DKL_StrField(r.options, "shimmerReference", "android")
+    DKXS_ObserveSource(r, rec.ext.poster)
+    DKXS_ObserveSource(r, rec.ext.preview)
+    for each source in DKL_Arr(rec.ext.gifPosters)
+        DKXS_ObserveSource(r, source)
+    end for
+    loaded = rec.ext.loaded = true or DKXS_SourceReady(rec)
+    visible = not loaded and rec.w > 0 and rec.h > 0
+    ' Android explicitly does not replace an already loaded preview. iOS
+    ' installs its own preview view, replacing the ordinary preview instead.
+    if reference = "android" and rec.ext.preview <> invalid
+        if rec.ext.preview.loadStatus = "ready" then visible = false
+    end if
+    state.layer.visible = visible
+    if not visible
+        DKXS_RestorePreview(state, loaded)
+        return
+    end if
+    DKXS_RestorePreview(state)
+    if rec.ext.placeholder <> invalid
+        state.hiddenPlaceholder = rec.ext.placeholder
+        state.placeholderWasVisible = rec.ext.placeholder.visible
+        rec.ext.placeholder.visible = false
+    end if
+    if rec.ext.preview <> invalid
+        state.hiddenPreview = rec.ext.preview
+        state.previewWasVisible = rec.ext.preview.visible
+        rec.ext.preview.visible = false
+    end if
+    spec = {
+        type: "shimmer", params: state.params, width: rec.w, height: rec.h
+        scale: DKL_NumField(r.options, "scale", 1), reference: reference
+    }
+    configurationKey = FormatJson(spec)
+    if configurationKey <> state.configurationKey
+        state.configurationKey = configurationKey
+        state.failed = false
+    end if
+    if state.failed
+        state.layer.visible = false
+        DKXS_RestorePreview(state)
+        return
+    end if
+    spec.elapsed = state.time
+    state.latest = { job: spec, key: FormatJson(spec) }
+    if state.pending = invalid then DKXS_Queue(r, rec)
+end sub
+
+sub DKXS_Queue(r as object, rec as object)
+    state = rec.dkxShimmer
+    latest = state.latest
+    if latest = invalid or latest.key = state.completedKey then return
+    if r.dkxShimmerRequest = invalid then r.dkxShimmerRequest = 0
+    r.dkxShimmerRequest = r.dkxShimmerRequest + 1
+    ' Install before calling the host: action overrides may finish synchronously.
+    state.pending = { id: r.dkxShimmerRequest, job: latest.job, key: latest.key, configurationKey: state.configurationKey }
+    if DKV_HasFn(r.host, "renderShimmer")
+        accepted = r.host.renderShimmer(latest.job, rec.path, state.pending.id)
+        if accepted = true then return
+        if state.pending = invalid then return
+    end if
+    id = state.pending.id
+    try
+        frame = DKXS_Raster(latest.job)
+        if not frame.ok then throw frame.error
+        state.frame = frame
+        if state.filePrefix = invalid then state.filePrefix = "tmp:/dkx_shimmer_" + CreateObject("roDeviceInfo").GetRandomUUID()
+        uri = state.filePrefix + "_" + id.ToStr() + ".png"
+        png = DKVG_Png(frame.pixels, frame.width, frame.height)
+        if not png.WriteFile(uri) then throw "shimmer_png_write_failed"
+        state.files.Push(uri)
+        if not DKX_ShimmerLoaded(r, rec.path, id, uri, "")
+            DeleteFile(uri)
+            return
+        end if
+        ' Keep the previous bitmap available as the Poster loading image.
+        while state.files.Count() > 3
+            DeleteFile(state.files.Shift())
+        end while
+    catch e
+        DKX_ShimmerLoaded(r, rec.path, id, "", DKVP_Error(e))
+    end try
+end sub
+
+' The host owns asynchronous Task output/cache files. Only local-fallback
+' files are deleted here; ignored stale Task completions remain host-owned.
+function DKX_ShimmerLoaded(r as object, path as string, requestId as integer, uri as string, error as string) as boolean
+    rec = r.nodes[path]
+    if rec = invalid then return false
+    state = rec.dkxShimmer
+    if state = invalid then return false
+    pending = state.pending
+    if pending = invalid then return false
+    if pending.id <> requestId then return false
+    state.pending = invalid
+    if pending.configurationKey <> state.configurationKey
+        DKXS_Queue(r, rec)
+        return true
+    end if
+    if error <> "" or uri = ""
+        state.failed = true
+        state.layer.visible = false
+        DKXS_RestorePreview(state, rec.ext.loaded = true)
+        if error = "" then error = "shimmer_missing_bitmap"
+        DKX_Unsupported(r, path, "shimmer", error)
+        return true
+    end if
+    state.poster.width = -Int(-pending.job.width)
+    state.poster.height = -Int(-pending.job.height)
+    state.poster.loadingBitmapUri = state.poster.uri
+    state.currentRequestId = pending.id
+    state.completedKey = pending.key
+    state.poster.uri = uri
+    if state.poster.loadStatus = "ready" then DKXS_Presented(r, rec)
+    if state.latest <> invalid and state.latest.key <> pending.key then DKXS_Queue(r, rec)
+    return true
+end function
+
+sub DKXS_Presented(r as object, rec as object)
+    state = rec.dkxShimmer
+    if state.currentRequestId = invalid or state.presentedRequestId = state.currentRequestId then return
+    state.presentedRequestId = state.currentRequestId
+    state.poster.loadingBitmapUri = ""
+    remaining = []
+    for each uri in state.files
+        if uri = state.poster.uri
+            remaining.Push(uri)
+        else
+            DeleteFile(uri)
+        end if
+    end for
+    state.files = remaining
+    if DKV_HasFn(r.host, "shimmerPresented") then r.host.shimmerPresented(rec.path, state.currentRequestId)
+end sub
+
+function DKXS_SourceReady(rec as object) as boolean
+    if rec.type = "image"
+        if rec.ext.poster = invalid then return false
+        return rec.ext.poster.loadStatus = "ready"
+    end if
+    frames = DKL_Arr(rec.ext.gifPosters)
+    if frames.Count() = 0 then return false
+    for each frame in frames
+        if frame.loadStatus <> "ready" then return false
+    end for
+    return true
+end function
+
+sub DKXS_ObserveSource(r as object, node as dynamic)
+    if node = invalid or r.host.owner = invalid then return
+    if node.hasField("dkxShimmerObserved") then return
+    node.addFields({ dkxShimmerObserved: true })
+    node.observeField("loadStatus", "DKXS_OnSourceStatus")
+end sub
+
+' Source readiness must hide the placeholder even while motion/ticks are
+' disabled. These observers coexist with, and never remove, media observers.
+sub DKXS_OnSourceStatus(event as object)
+    if m.dkv = invalid then return
+    node = event.getRoSGNode()
+    for each path in m.dkv.nodes
+        rec = m.dkv.nodes[path]
+        if rec.dkxShimmer <> invalid
+            matches = false
+            for each candidate in [rec.ext.poster, rec.ext.preview]
+                if candidate <> invalid
+                    if candidate.isSameNode(node) then matches = true
+                end if
+            end for
+            for each candidate in DKL_Arr(rec.ext.gifPosters)
+                if candidate.isSameNode(node) then matches = true
+            end for
+            if matches
+                DKXS_Draw(m.dkv, rec)
+                return
+            end if
+        end if
+    end for
+end sub
+
+sub DKXS_OnPosterStatus(event as object)
+    if m.dkv = invalid then return
+    node = event.getRoSGNode()
+    if node.loadStatus <> event.getData() then return
+    for each path in m.dkv.nodes
+        rec = m.dkv.nodes[path]
+        state = rec.dkxShimmer
+        if state <> invalid
+            if state.poster.isSameNode(node)
+                if node.loadStatus = "ready"
+                    DKXS_Presented(m.dkv, rec)
+                else if node.loadStatus = "failed" and not state.failed
+                    state.failed = true
+                    state.layer.visible = false
+                    DKXS_RestorePreview(state, rec.ext.loaded = true or DKXS_SourceReady(rec))
+                    DKX_Unsupported(m.dkv, rec.path, "shimmer", "shimmer_png_decode_failed")
+                end if
+                return
+            end if
+        end if
+    end for
+end sub

@@ -1,0 +1,13 @@
+namespace tests
+    @suite("Layout numeric precision")
+    class LayoutPrecisionTests extends rooibos.BaseTestSuite
+        @describe("Fractional schema properties")
+        @it("preserves fractional values for layout and gradient positions")
+        function _()
+            m.assertEqual(DKL_Num(0.25), 0.25#)
+            m.assertTrue(Abs(DKL_NumField({ position: 0.2# }, "position") - 0.2#) < 0.0000001#)
+            m.assertEqual(DKL_Num(-1.5#), -1.5#)
+            m.assertEqual(DKL_FormatNumber(1.5#), "1.5")
+        end function
+    end class
+end namespace

@@ -1,0 +1,631 @@
+' DivKit SceneGraph renderer: core (render state, node reuse by __path, base properties).
+'
+' The renderer is a library of DKV_* functions operating on an explicit state object `r`
+' created by DKV_Create. A component that includes these scripts must store the state in
+' `m.dkv` because SceneGraph observer callbacks (timers, poster loads, dialogs, video) are
+' dispatched by name and look the state up there. See README.md for the full API.
+
+function DKV_Create(parent as object, host = invalid as dynamic, options = invalid as dynamic) as object
+    opts = {
+        width: 1920
+        height: 1080
+        scale: 1.5
+        fontScale: 1.0
+        rtl: false
+        fonts: {}
+        autoFocus: true
+        defaultFocusBorder: { color: "#FFFFFFFF", width: 2 }
+        disableMedia: false
+        loadImages: true
+        animations: true
+        audioGuide: false
+        visibilityInterval: 0.25
+        longPressDuration: 0.5
+        doubleTapInterval: 0.3
+        sliderSteps: 20
+    }
+    if type(options) = "roAssociativeArray"
+        for each k in options
+            opts[k] = options[k]
+        end for
+    end if
+    r = {
+        parent: parent
+        host: host
+        options: opts
+        width: opts.width
+        height: opts.height
+        nodes: DKV_Dict()
+        uids: DKV_Dict()
+        ui: DKV_Dict()
+        imageSizes: DKV_Dict()
+        variables: DKV_Dict()
+        textCache: DKV_Dict()
+        tooltips: DKV_Dict()
+        visState: DKV_Dict()
+        uidCounter: 0
+        renderCount: 0
+        tree: invalid
+        layout: invalid
+        focusPath: invalid
+        focusables: []
+        rootOffset: 0.0
+        rootRec: invalid
+        pressed: invalid
+        dialog: invalid
+        eventNode: invalid
+        anims: DKV_Dict()
+        audioGuide: invalid
+    }
+    r.root = DKV_NewNode("Group", { id: "dkv_root" })
+    r.rootKids = DKV_NewNode("Group", { id: "dkv_root_kids" })
+    r.overlay = DKV_NewNode("Group", { id: "dkv_overlay" })
+    r.root.appendChild(r.rootKids)
+    r.root.appendChild(r.overlay)
+    if parent <> invalid then parent.appendChild(r.root)
+    r.measureLabel = CreateObject("roSGNode", "Label")
+    if opts.audioGuide then r.audioGuide = CreateObject("roAudioGuide")
+    return r
+end function
+
+' Removes every node created by the renderer.
+sub DKV_Destroy(r as object)
+    DKV_ClearVisuals(r)
+    DKV_ClearNinePatches(r)
+    DKV_CloseDialog(r)
+    for each key in r.anims.Keys()
+        DKV_StopAnim(r, key)
+    end for
+    for each key in r.tooltips.Keys()
+        if r.tooltips[key].timer <> invalid then r.tooltips[key].timer.control = "stop"
+    end for
+    for each p in r.nodes.Keys()
+        DKV_DestroyRecord(r, r.nodes[p])
+    end for
+    for each k in ["visTimer", "relayoutTimer", "longPressTimer", "tapTimer"]
+        if r[k] <> invalid then r[k].control = "stop"
+    end for
+    if r.root <> invalid and r.root.getParent() <> invalid then r.root.getParent().removeChild(r.root)
+    r.nodes = DKV_Dict()
+    r.uids = DKV_Dict()
+    r.focusables = []
+end sub
+
+' Changes the viewport size; the next render uses it.
+sub DKV_SetSize(r as object, width as dynamic, height as dynamic)
+    r.width = width
+    r.height = height
+    r.options.width = width
+    r.options.height = height
+end sub
+
+' Renders (or re-renders) a resolved root div.
+sub DKV_Render(r as object, tree as dynamic)
+    if type(tree) <> "roAssociativeArray" then return
+    r.tree = tree
+    if DKV_HasFn(r.host, "prepareDiv") then tree = r.host.prepareDiv(tree)
+    r.renderCount = r.renderCount + 1
+    ctx = DKV_LayoutContext(r)
+    layout = DKL_Layout(tree, ctx, r.width, r.height)
+    r.layout = layout
+    pass = { owner: "main", seen: DKV_Dict() }
+    rec = DKV_SyncNode(r, layout, r.rootKids, "", pass)
+    DKV_PlaceChild(r.rootKids, rec.group, 0)
+    r.rootRec = rec
+    DKV_RemoveUnseen(r, pass)
+    DKV_ClampRootScroll(r)
+    DKV_RefreshTooltips(r)
+    DKV_RebuildFocus(r)
+    DKV_UpdateVisibility(r)
+    if DKV_HasFn(r.host, "flushExtensions") then r.host.flushExtensions()
+end sub
+
+' Re-renders the current tree (e.g. after an image loaded or UI state changed).
+sub DKV_Relayout(r as object)
+    if r.tree <> invalid then DKV_Render(r, r.tree)
+end sub
+
+' Schedules a relayout on the next tick (coalesces multiple requests).
+sub DKV_RequestRelayout(r as object)
+    if r.relayoutTimer = invalid
+        r.relayoutTimer = DKV_NewNode("Timer", { duration: 0.05, repeat: false })
+        r.relayoutTimer.observeField("fire", "DKV_OnRelayoutTimer")
+        r.root.appendChild(r.relayoutTimer)
+    end if
+    r.relayoutTimer.control = "start"
+end sub
+
+sub DKV_OnRelayoutTimer(event as object)
+    if m.dkv <> invalid then DKV_Relayout(m.dkv)
+end sub
+
+function DKV_LayoutContext(r as object) as object
+    ctx = DKL_NewContext({
+        scale: r.options.scale
+        fontScale: r.options.fontScale
+        rtl: r.options.rtl
+        imageSizes: r.imageSizes
+        state: r.ui
+        measureText: DKV_MeasureText
+        richTextMeasurement: true
+    })
+    ctx.dkvLabel = r.measureLabel
+    ctx.dkvFonts = r.options.fonts
+    ctx.dkvCache = r.textCache
+    return ctx
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Records
+
+function DKV_SyncNode(r as object, ln as object, parentKids as object, parentPath as string, pass as object) as object
+    path = ln.path
+    rec = r.nodes[path]
+    if rec <> invalid and (rec.type <> ln.type or rec.removing = true)
+        DKV_DestroyRecord(r, rec)
+        rec = invalid
+    end if
+    isNew = rec = invalid
+    if isNew
+        rec = DKV_NewRecord(r, ln)
+        r.nodes[path] = rec
+    end if
+    old = { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+    rec.layout = ln
+    rec.div = ln.div
+    rec.parentPath = parentPath
+    rec.owner = pass.owner
+    rec.x = DKL_Round(ln.x)
+    rec.y = DKL_Round(ln.y)
+    rec.w = DKL_Round(ln.w)
+    rec.h = DKL_Round(ln.h)
+    pass.seen[path] = true
+
+    DKV_ApplyBase(r, rec)
+    DKV_ApplyDecorations(r, rec)
+    DKV_UpdateContent(r, rec, pass)
+    DKV_SyncExtensions(r, rec)
+    if DKV_HasFn(r.host, "syncRecord") then r.host.syncRecord(rec)
+
+    if r.options.animations and r.renderCount > 1
+        if isNew
+            DKV_RunTransitionIn(r, rec)
+        else if old.x <> rec.x or old.y <> rec.y or old.w <> rec.w or old.h <> rec.h
+            DKV_RunTransitionChange(r, rec, old)
+        end if
+    end if
+    rec.isNew = isNew
+    return rec
+end function
+
+function DKV_NewRecord(r as object, ln as object) as object
+    r.uidCounter = r.uidCounter + 1
+    uid = "dkn" + r.uidCounter.ToStr()
+    rec = {
+        path: ln.path
+        uid: uid
+        type: ln.type
+        x: 0
+        y: 0
+        w: 0
+        h: 0
+        focused: false
+        removing: false
+        decoSig: ""
+        borderSig: ""
+        ext: {}
+    }
+    rec.group = DKV_NewNode("Group", { id: uid })
+    rec.deco = DKV_NewNode("Group")
+    rec.content = DKV_NewNode("Group")
+    rec.kids = DKV_NewNode("Group")
+    rec.border = DKV_NewNode("Group")
+    rec.focusLayer = DKV_NewNode("Group")
+    rec.group.appendChild(rec.deco)
+    rec.group.appendChild(rec.content)
+    rec.content.appendChild(rec.kids)
+    rec.group.appendChild(rec.border)
+    rec.group.appendChild(rec.focusLayer)
+    r.uids[uid] = rec
+    return rec
+end function
+
+sub DKV_DestroyRecord(r as object, rec as object)
+    DKV_ClearVisuals(r, rec.uid)
+    DKV_ClearNinePatches(r, rec.uid)
+    if DKV_HasFn(r.host, "detachRecord") then r.host.detachRecord(rec)
+    DKV_DetachExtensions(r, rec)
+    DKV_StopRecordMedia(rec)
+    g = rec.group
+    if g <> invalid and g.getParent() <> invalid then g.getParent().removeChild(g)
+    r.uids.Delete(rec.uid)
+    if r.nodes[rec.path] <> invalid and r.nodes[rec.path].uid = rec.uid then r.nodes.Delete(rec.path)
+end sub
+
+sub DKV_SyncExtensions(r as object, rec as object)
+    signature = FormatJson(DKL_Get(rec.div, "extensions", []))
+    if rec.extensionSignature = signature then return
+    DKV_DetachExtensions(r, rec)
+    rec.extensionSignature = signature
+    rec.extensionBindings = []
+    for each extension in DKL_Arr(DKL_Get(rec.div, "extensions"))
+        if DKL_BoolField(extension, "is_enabled", true)
+            rec.extensionBindings.Push(extension)
+            if r.host <> invalid and DKV_HasFn(r.host, "onExtension") then r.host.onExtension("attach", extension, rec.group, rec.div, rec.path)
+        end if
+    end for
+end sub
+
+sub DKV_DetachExtensions(r as object, rec as object)
+    for each extension in DKL_Arr(DKL_Get(rec, "extensionBindings"))
+        if r.host <> invalid and DKV_HasFn(r.host, "onExtension") then r.host.onExtension("detach", extension, rec.group, rec.div, rec.path)
+    end for
+    rec.extensionBindings = []
+end sub
+
+sub DKV_StopRecordMedia(rec as object)
+    DKV_StopGif(rec)
+    if rec.ext <> invalid and rec.ext.video <> invalid then rec.ext.video.control = "stop"
+end sub
+
+' Removes records not visited by a render pass (running transition_out where requested).
+sub DKV_RemoveUnseen(r as object, pass as object)
+    gone = []
+    for each p in r.nodes
+        rec = r.nodes[p]
+        if rec.owner = pass.owner and not pass.seen.DoesExist(p) and not rec.removing then gone.Push(rec)
+    end for
+    for each rec in gone
+        DKV_OnRecordGone(r, rec)
+        r.nodes.Delete(rec.path)
+        if r.options.animations and DKV_RunTransitionOut(r, rec)
+            rec.removing = true
+        else
+            DKV_DestroyRecord(r, rec)
+        end if
+    end for
+end sub
+
+' Makes `node` the index-th child of `parent` (moving it when needed).
+sub DKV_PlaceChild(parent as object, node as object, index as integer)
+    cur = parent.getChild(index)
+    if cur <> invalid and cur.id = node.id then return
+    p = node.getParent()
+    if p <> invalid then p.removeChild(node)
+    if index > parent.getChildCount() then index = parent.getChildCount()
+    parent.insertChild(node, index)
+end sub
+
+' Syncs layout children into `kids` in order.
+sub DKV_SyncChildren(r as object, rec as object, kids as object, children as object, pass as object)
+    for i = 0 to children.Count() - 1
+        c = DKV_SyncNode(r, children[i], kids, rec.path, pass)
+        DKV_PlaceChild(kids, c.group, i)
+    end for
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Base properties
+
+sub DKV_ApplyBase(r as object, rec as object)
+    div = rec.div
+    g = rec.group
+    g.translation = [rec.x, rec.y]
+    alpha = DKL_NumField(div, "alpha", 1.0)
+    g.opacity = DKL_Clamp(alpha, 0, 1)
+    g.visible = not rec.layout.invisible
+    rot = 0.0
+    pivotX = rec.w / 2.0
+    pivotY = rec.h / 2.0
+    tf = DKL_Get(div, "transform")
+    if DKL_IsAA(tf)
+        rot = DKL_NumField(tf, "rotation", 0)
+        pivotX = DKV_Pivot(r, DKL_Get(tf, "pivot_x"), rec.w)
+        pivotY = DKV_Pivot(r, DKL_Get(tf, "pivot_y"), rec.h)
+    end if
+    dx = 0.0
+    dy = 0.0
+    for each t in DKL_Arr(DKL_Get(div, "transformations"))
+        tt = DKL_StrField(t, "type")
+        if tt = "rotation"
+            rot = rot + DKL_NumField(t, "angle", 0)
+            pivotX = DKV_Pivot(r, DKL_Get(t, "pivot_x"), rec.w)
+            pivotY = DKV_Pivot(r, DKL_Get(t, "pivot_y"), rec.h)
+        else if tt = "translation"
+            dx = dx + DKV_TranslationValue(r, DKL_Get(t, "x"), rec.w)
+            dy = dy + DKV_TranslationValue(r, DKL_Get(t, "y"), rec.h)
+        end if
+    end for
+    if dx <> 0 or dy <> 0 then g.translation = [rec.x + dx, rec.y + dy]
+    g.scaleRotateCenter = [pivotX, pivotY]
+    ' DivKit rotates clockwise, SceneGraph counter-clockwise.
+    g.rotation = -rot * 3.14159265358979 / 180.0
+    if rec.pressScale = invalid then g.scale = [1.0, 1.0]
+
+    clip = false
+    t = rec.type
+    if t = "gallery" or t = "pager" or t = "tabs" or t = "image" or t = "gif" or t = "video" or t = "input" or t = "select"
+        clip = true
+    else if DKL_IsContainerType(t)
+        clip = DKL_BoolField(div, "clip_to_bounds", true)
+    end if
+    if clip
+        rec.content.clippingRect = [0, 0, rec.w, rec.h]
+    else
+        rec.content.clippingRect = [0, 0, 0, 0]
+    end if
+end sub
+
+function DKV_Pivot(r as object, p as dynamic, size as dynamic) as dynamic
+    if not DKL_IsAA(p) then return size / 2.0
+    if DKL_StrField(p, "type") = "pivot-fixed"
+        return DKL_ToPx(DKV_UnitCtx(r), DKL_Get(p, "value", 0), DKL_StrField(p, "unit", "dp"))
+    end if
+    return size * DKL_NumField(p, "value", 50) / 100.0
+end function
+
+function DKV_TranslationValue(r as object, v as dynamic, size as dynamic) as dynamic
+    if not DKL_IsAA(v) then return 0
+    if DKL_StrField(v, "type") = "translation-relative" then return size * DKL_NumField(v, "value", 0) / 100.0
+    return DKL_ToPx(DKV_UnitCtx(r), DKL_Get(v, "value", 0), DKL_StrField(v, "unit", "dp"))
+end function
+
+' Minimal context for unit conversions.
+function DKV_UnitCtx(r as object) as object
+    return { scale: r.options.scale, fontScale: r.options.fontScale }
+end function
+
+function DKV_Px(r as object, dp as dynamic) as dynamic
+    return DKL_ToPx(DKV_UnitCtx(r), dp)
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Content dispatch
+
+sub DKV_UpdateContent(r as object, rec as object, pass as object)
+    t = rec.type
+    ln = rec.layout
+    if t = "container" or t = "grid" or t = "state"
+        DKV_DrawSeparators(r, rec)
+        DKV_SyncChildren(r, rec, rec.kids, ln.children, pass)
+    else if t = "text"
+        DKV_UpdateText(r, rec)
+    else if t = "image" or t = "gif"
+        DKV_UpdateImage(r, rec)
+    else if t = "separator"
+        DKV_UpdateSeparator(r, rec)
+    else if t = "gallery" or t = "pager"
+        DKV_UpdateScroller(r, rec, pass)
+    else if t = "tabs"
+        DKV_UpdateTabs(r, rec, pass)
+    else if t = "custom"
+        DKV_UpdateCustom(r, rec, pass)
+    else if t = "indicator"
+        DKV_UpdateIndicator(r, rec)
+    else if t = "slider"
+        DKV_UpdateSlider(r, rec)
+    else if t = "switch"
+        DKV_UpdateSwitch(r, rec)
+    else if t = "input" or t = "select"
+        DKV_UpdateInput(r, rec)
+    else if t = "video"
+        DKV_UpdateVideo(r, rec)
+    else
+        DKV_SyncChildren(r, rec, rec.kids, ln.children, pass)
+    end if
+end sub
+
+' Replaces the type specific drawing group of a record (kept below children).
+function DKV_TypeLayer(rec as object) as object
+    layer = rec.ext.layer
+    if layer = invalid
+        layer = DKV_NewNode("Group")
+        rec.content.insertChild(layer, 0)
+        rec.ext.layer = layer
+    end if
+    return layer
+end function
+
+sub DKV_ClearGroup(g as object)
+    n = g.getChildCount()
+    if n > 0 then g.removeChildrenIndex(n, 0)
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Host bridge
+
+sub DKV_FireActions(r as object, actions as dynamic, path as string, kind as string)
+    if actions = invalid then return
+    if DKL_IsAA(actions) then actions = [actions]
+    if not DKL_IsArray(actions) or actions.Count() = 0 then return
+    if r.host <> invalid and DKV_HasFn(r.host, "onActions")
+        r.host.onActions(actions, path, kind)
+    end if
+    DKV_Emit(r, { type: "actions", actions: actions, path: path, kind: kind })
+end sub
+
+sub DKV_SetVariable(r as object, name as dynamic, value as dynamic, path = "" as string)
+    if not DKL_IsString(name) or name = "" then return
+    r.variables[name] = value
+    if r.host <> invalid and DKV_HasFn(r.host, "setScopedVariable")
+        r.host.setScopedVariable(name, value, path)
+    else if r.host <> invalid and DKV_HasFn(r.host, "setVariable")
+        r.host.setVariable(name, value)
+    else
+        DKV_RequestRelayout(r)
+    end if
+    DKV_Emit(r, { type: "variable", name: name, value: value })
+end sub
+
+function DKV_GetVariable(r as object, name as dynamic, def = invalid as dynamic, path = "" as string) as dynamic
+    if not DKL_IsString(name) or name = "" then return def
+    v = invalid
+    if r.host <> invalid and DKV_HasFn(r.host, "getScopedVariable")
+        v = r.host.getScopedVariable(name, path)
+    else if r.host <> invalid and DKV_HasFn(r.host, "getVariable")
+        v = r.host.getVariable(name)
+    end if
+    if v = invalid then v = r.variables[name]
+    if v = invalid then return def
+    return v
+end function
+
+' UI events that are not actions: pager/tab selection, focus changes, scroll.
+sub DKV_ViewEvent(r as object, name as string, path as string, data as dynamic)
+    publishedTo = invalid
+    if r.host <> invalid and DKV_HasFn(r.host, "onViewEvent") then publishedTo = r.host.onViewEvent(name, path, data)
+    if type(publishedTo) = "roSGNode" and r.eventNode <> invalid
+        if publishedTo.isSameNode(r.eventNode) then return
+    end if
+    DKV_Emit(r, { type: "view", name: name, path: path, data: data })
+end sub
+
+sub DKV_Emit(r as object, ev as object)
+    if r.eventNode <> invalid then r.eventNode.event = ev
+end sub
+
+function DKV_HasFn(obj as dynamic, key as string) as boolean
+    if type(obj) <> "roAssociativeArray" then return false
+    t = type(obj[key])
+    return t = "roFunction" or t = "Function"
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Utilities
+
+function DKV_Dict() as object
+    d = {}
+    d.SetModeCaseSensitive()
+    return d
+end function
+
+function DKV_NewNode(nodeType as string, fields = invalid as dynamic) as object
+    n = CreateObject("roSGNode", nodeType)
+    if fields <> invalid then n.setFields(fields)
+    return n
+end function
+
+function DKV_Rect(parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, color as integer) as object
+    rc = CreateObject("roSGNode", "Rectangle")
+    rc.translation = [x, y]
+    rc.width = w
+    rc.height = h
+    rc.color = color
+    if parent <> invalid then parent.appendChild(rc)
+    return rc
+end function
+
+' Roku color (0xRRGGBBAA) of a DivKit color string.
+function DKV_Color(v as dynamic, def = "#00000000" as string) as integer
+    return DKL_RokuColor(v, def)
+end function
+
+' "#RRGGBBAA" string used by MultiStyleLabel drawing styles.
+function DKV_ColorString(v as dynamic, def = "#FF000000" as string) as string
+    c = DKL_ParseColor(v)
+    if c = invalid then c = DKL_ParseColor(def)
+    return "#" + DKV_Hex2(c.r) + DKV_Hex2(c.g) + DKV_Hex2(c.b) + DKV_Hex2(c.a)
+end function
+
+function DKV_Hex2(v as integer) as string
+    digits = "0123456789ABCDEF"
+    return Mid(digits, Int(v / 16) + 1, 1) + Mid(digits, (v mod 16) + 1, 1)
+end function
+
+' Absolute rect (in renderer root coordinates, with scroll offsets applied) of a record.
+function DKV_AbsRect(r as object, rec as object) as object
+    x = rec.x
+    y = rec.y
+    cur = rec
+    while true
+        pp = cur.parentPath
+        if pp = invalid or pp = "" then exit while
+        parent = r.nodes[pp]
+        if parent = invalid then exit while
+        sh = DKV_ChildShift(r, parent, cur)
+        x = x + parent.x + sh.x
+        y = y + parent.y + sh.y
+        cur = parent
+    end while
+    if cur.owner = "main"
+        y = y - r.rootOffset
+    else if cur.ext.tooltipOrigin <> invalid
+        x = x + cur.ext.tooltipOrigin.x - cur.x
+        y = y + cur.ext.tooltipOrigin.y - cur.y
+    end if
+    return { x: x, y: y, w: rec.w, h: rec.h }
+end function
+
+' Offset applied by a parent to its children (scrolling, tab pages).
+function DKV_ChildShift(r as object, parent as object, child as object) as object
+    t = parent.type
+    if t = "gallery" or t = "pager"
+        off = DKV_ScrollOffset(r, parent)
+        if parent.layout.scroll <> invalid and parent.layout.scroll.vertical then return { x: 0, y: -off }
+        return { x: -off, y: 0 }
+    else if t = "tabs" and parent.layout.tabs <> invalid
+        return { x: -parent.layout.tabs.selected * parent.layout.tabs.pageWidth, y: 0 }
+    end if
+    return { x: 0, y: 0 }
+end function
+
+function DKV_UiState(r as object, path as string) as object
+    st = r.ui[path]
+    if st = invalid
+        st = {}
+        r.ui[path] = st
+    end if
+    return st
+end function
+
+' Finds a record by div id (first match in the main tree, then tooltips).
+function DKV_FindById(r as object, id as dynamic) as dynamic
+    if not DKL_IsString(id) or id = "" then return invalid
+    found = invalid
+    for each p in r.nodes
+        rec = r.nodes[p]
+        if DKL_Get(rec.div, "id") = id
+            if rec.owner = "main" then return rec
+            found = rec
+        end if
+    end for
+    return found
+end function
+
+' True when `ancestorPath` is an ancestor of the record (or the record itself).
+function DKV_IsWithin(r as object, rec as object, ancestorPath as string) as boolean
+    cur = rec
+    while cur <> invalid
+        if cur.path = ancestorPath then return true
+        if cur.parentPath = invalid or cur.parentPath = "" then return false
+        cur = r.nodes[cur.parentPath]
+    end while
+    return false
+end function
+
+' Renderer statistics (used by tests).
+function DKV_Stats(r as object) as object
+    count = 0
+    types = {}
+    for each p in r.nodes
+        count = count + 1
+        t = r.nodes[p].type
+        if types[t] = invalid then types[t] = 0
+        types[t] = types[t] + 1
+    end for
+    w = 0
+    h = 0
+    if r.layout <> invalid
+        w = r.layout.w
+        h = r.layout.h
+    end if
+    return { records: count, types: types, width: w, height: h, sgNodes: DKV_CountNodes(r.root), focusables: r.focusables.Count() }
+end function
+
+function DKV_CountNodes(node as object) as integer
+    n = 1
+    for i = 0 to node.getChildCount() - 1
+        n = n + DKV_CountNodes(node.getChild(i))
+    end for
+    return n
+end function

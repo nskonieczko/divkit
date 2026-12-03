@@ -1,0 +1,509 @@
+' DivKit SceneGraph renderer: tooltips, visibility / disappear actions, accessibility and the
+' view action API used by the runtime (scroll_to, scroll_by, focus_element, video, tooltips...).
+
+' ---------------------------------------------------------------------------------------------
+' Tooltips
+
+function DKV_FindTooltipSpec(r as object, id as string, anchorPath = "" as string) as dynamic
+    for each p in r.nodes
+        rec = r.nodes[p]
+        if not rec.removing and (anchorPath = "" or rec.path = anchorPath)
+            for each t in DKL_Arr(DKL_Get(rec.div, "tooltips"))
+                if DKL_Get(t, "id") = id then return { spec: t, anchorPath: rec.path }
+            end for
+        end if
+    end for
+    return invalid
+end function
+
+function DKV_ShowTooltip(r as object, id as dynamic, multiple = false as boolean, anchorPath = "" as string) as boolean
+    if not DKL_IsString(id) then return false
+    if r.tooltips[id] <> invalid then return true
+    if not multiple and r.tooltipOrder <> invalid and r.tooltipOrder.Count() > 0
+        ' Only one tooltip at a time unless `multiple` is requested.
+        for each other in DKL_ArraySlice(r.tooltipOrder, 0, r.tooltipOrder.Count())
+            DKV_HideTooltip(r, other)
+        end for
+    end if
+    found = DKV_FindTooltipSpec(r, id, anchorPath)
+    if found = invalid or not DKL_IsAA(DKL_Get(found.spec, "div")) then return false
+    spec = found.spec
+    mode = DKL_StrField(DKL_Get(spec, "mode"), "type", "modal")
+    tt = { id: id, spec: spec, anchorPath: found.anchorPath, owner: "tooltip:" + id, modal: mode = "modal", layout: invalid, rec: invalid, timer: invalid, focusBefore: r.focusPath }
+    r.tooltips[id] = tt
+    if r.tooltipOrder = invalid then r.tooltipOrder = []
+    r.tooltipOrder.Push(id)
+    DKV_RenderTooltip(r, tt)
+    dur = DKL_NumField(spec, "duration", 5000)
+    if dur > 0
+        tt.timer = DKV_NewNode("Timer", { id: "dktt_" + id, duration: dur / 1000.0, repeat: false })
+        tt.timer.observeField("fire", "DKV_OnTooltipTimer")
+        r.root.appendChild(tt.timer)
+        tt.timer.control = "start"
+    end if
+    if tt.rec <> invalid and r.options.animations
+        DKV_Fade(r, tt.rec, tt.rec.group, 0.0, tt.rec.group.opacity, 0.2, 0, "ttin")
+    end if
+    DKV_RebuildFocus(r)
+    if tt.modal
+        tip = DKV_FirstFocusIn(r, tt)
+        if tip <> invalid then DKV_FocusPath(r, tip)
+    end if
+    DKV_ViewEvent(r, "tooltip_shown", tt.anchorPath, { id: id })
+    return true
+end function
+
+function DKV_FirstFocusIn(r as object, tt as object) as dynamic
+    list = []
+    if tt.layout <> invalid then DKV_CollectFocus(r, tt.layout, "", list)
+    if list.Count() = 0 then return invalid
+    idx = DKL_FirstFocus(DKV_FocusRects(r, list))
+    return list[idx].path
+end function
+
+sub DKV_RenderTooltip(r as object, tt as object)
+    anchor = r.nodes[tt.anchorPath]
+    if anchor = invalid then return
+    ctx = DKV_LayoutContext(r)
+    div = tt.spec.div
+    ' Tooltip divs are left unresolved by the runtime: let the host resolve them on show.
+    if r.host <> invalid and DKV_HasFn(r.host, "resolveDiv")
+        resolved = r.host.resolveDiv(div, "~tt/" + tt.id)
+        if DKL_IsAA(resolved) then div = resolved
+    end if
+    ln = DKL_Layout(div, ctx, r.width, r.height, "~tt/" + tt.id)
+    tt.layout = ln
+    pass = { owner: tt.owner, seen: DKV_Dict() }
+    rec = DKV_SyncNode(r, ln, r.overlay, "", pass)
+    DKV_PlaceChild(r.overlay, rec.group, r.overlay.getChildCount())
+    tt.rec = rec
+    DKV_RemoveUnseen(r, pass)
+    DKV_PositionTooltip(r, tt)
+end sub
+
+sub DKV_PositionTooltip(r as object, tt as object)
+    rec = tt.rec
+    anchor = r.nodes[tt.anchorPath]
+    if rec = invalid or anchor = invalid then return
+    a = DKV_AbsRect(r, anchor)
+    w = rec.w
+    h = rec.h
+    position = DKL_StrField(tt.spec, "position", "bottom")
+    x = a.x + (a.w - w) / 2.0
+    y = a.y + (a.h - h) / 2.0
+    if Instr(1, position, "left") > 0 then x = a.x - w
+    if Instr(1, position, "right") > 0 then x = a.x + a.w
+    if Left(position, 3) = "top" then y = a.y - h
+    if Left(position, 6) = "bottom" then y = a.y + a.h
+    if position = "top-left" or position = "top-right" or position = "bottom-left" or position = "bottom-right"
+        ' Corner positions are aligned with the anchor edge on the horizontal axis.
+        if Instr(1, position, "left") > 0 then x = a.x
+        if Instr(1, position, "right") > 0 then x = a.x + a.w - w
+    end if
+    off = DKL_Get(tt.spec, "offset")
+    ux = DKV_UnitCtx(r)
+    x = x + DKL_FixedPx(ux, DKL_Get(off, "x"), 0)
+    y = y + DKL_FixedPx(ux, DKL_Get(off, "y"), 0)
+    x = DKL_Clamp(x, 0, DKL_Max(0, r.width - w))
+    y = DKL_Clamp(y, 0, DKL_Max(0, r.height - h))
+    rec.ext.tooltipOrigin = { x: DKL_Round(x), y: DKL_Round(y) }
+    rec.group.translation = [DKL_Round(x), DKL_Round(y)]
+end sub
+
+sub DKV_HideTooltip(r as object, id as dynamic)
+    if not DKL_IsString(id) then return
+    tt = r.tooltips[id]
+    if tt = invalid then return
+    r.tooltips.Delete(id)
+    if tt.timer <> invalid
+        tt.timer.control = "stop"
+        if tt.timer.getParent() <> invalid then tt.timer.getParent().removeChild(tt.timer)
+    end if
+    order = []
+    for each o in r.tooltipOrder
+        if o <> id then order.Push(o)
+    end for
+    r.tooltipOrder = order
+    focusInTip = r.focusPath <> invalid and r.nodes[r.focusPath] <> invalid and r.nodes[r.focusPath].owner = tt.owner
+    DKV_RemoveUnseen(r, { owner: tt.owner, seen: DKV_Dict() })
+    if focusInTip then r.focusPath = invalid
+    DKV_RebuildFocus(r)
+    if tt.modal and tt.focusBefore <> invalid and r.nodes[tt.focusBefore] <> invalid then DKV_FocusPath(r, tt.focusBefore)
+    DKV_ViewEvent(r, "tooltip_hidden", tt.anchorPath, { id: id })
+end sub
+
+function DKV_HideTopTooltip(r as object) as boolean
+    if r.tooltipOrder = invalid or r.tooltipOrder.Count() = 0 then return false
+    id = r.tooltipOrder[r.tooltipOrder.Count() - 1]
+    tt = r.tooltips[id]
+    if tt <> invalid then DKV_FireActions(r, DKL_Get(tt.spec, "tap_outside_actions"), tt.anchorPath, "tooltip_outside")
+    DKV_HideTooltip(r, id)
+    return true
+end function
+
+sub DKV_OnTooltipTimer(event as object)
+    r = m.dkv
+    if r = invalid then return
+    id = Mid(event.getRoSGNode().id, 6)
+    DKV_HideTooltip(r, id)
+end sub
+
+function DKV_ModalTooltip(r as object) as dynamic
+    if r.tooltipOrder = invalid then return invalid
+    for i = r.tooltipOrder.Count() - 1 to 0 step -1
+        tt = r.tooltips[r.tooltipOrder[i]]
+        if tt <> invalid and tt.modal then return tt
+    end for
+    return invalid
+end function
+
+' Re-renders open tooltips after the main tree changed (hides those whose anchor is gone).
+sub DKV_RefreshTooltips(r as object)
+    if r.tooltipOrder = invalid then return
+    for each id in DKL_ArraySlice(r.tooltipOrder, 0, r.tooltipOrder.Count())
+        tt = r.tooltips[id]
+        if tt <> invalid
+            found = DKV_FindTooltipSpec(r, id, tt.anchorPath)
+            if found = invalid
+                DKV_HideTooltip(r, id)
+            else
+                tt.spec = found.spec
+                tt.anchorPath = found.anchorPath
+                DKV_RenderTooltip(r, tt)
+            end if
+        end if
+    end for
+end sub
+
+sub DKV_RefreshTooltipPositions(r as object)
+    if r.tooltipOrder = invalid then return
+    for each id in r.tooltipOrder
+        tt = r.tooltips[id]
+        if tt <> invalid then DKV_PositionTooltip(r, tt)
+    end for
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Visibility / disappear actions
+
+function DKV_VisibilityActions(div as object) as object
+    out = []
+    va = DKL_Get(div, "visibility_action")
+    if DKL_IsAA(va) then out.Push({ a: va, disappear: false })
+    for each x in DKL_Arr(DKL_Get(div, "visibility_actions"))
+        out.Push({ a: x, disappear: false })
+    end for
+    for each x in DKL_Arr(DKL_Get(div, "disappear_actions"))
+        out.Push({ a: x, disappear: true })
+    end for
+    return out
+end function
+
+' Visible percentage of a record on screen (clipped by scroller / tabs ancestors).
+function DKV_VisiblePercent(r as object, rec as object) as dynamic
+    if rec.w <= 0 or rec.h <= 0 then return 0
+    rect = DKV_AbsRect(r, rec)
+    clip = { x: 0, y: 0, w: r.width, h: r.height }
+    cur = rec
+    while cur <> invalid
+        if cur.layout.invisible or not cur.group.visible then return 0
+        if cur.path <> rec.path and (cur.type = "gallery" or cur.type = "pager" or cur.type = "tabs")
+            clip = DKL_Intersect(clip, DKV_AbsRect(r, cur))
+            if clip = invalid then return 0
+        end if
+        if cur.parentPath = invalid or cur.parentPath = "" then exit while
+        cur = r.nodes[cur.parentPath]
+    end while
+    return DKL_VisiblePercent(rect, clip)
+end function
+
+function DKV_Now(r as object) as dynamic
+    if r.clock = invalid then r.clock = CreateObject("roTimespan")
+    return r.clock.TotalMilliseconds()
+end function
+
+sub DKV_UpdateVisibility(r as object)
+    now = DKV_Now(r)
+    pending = false
+    for each p in r.nodes
+        rec = r.nodes[p]
+        if not rec.removing
+            acts = DKV_VisibilityActions(rec.div)
+            if acts.Count() > 0
+                pct = DKV_VisiblePercent(r, rec)
+                if DKV_CheckVisibility(r, rec, acts, pct, now) then pending = true
+            end if
+        end if
+    end for
+    DKV_ScheduleVisibility(r, pending)
+end sub
+
+' Returns true when a timed action is still waiting.
+function DKV_CheckVisibility(r as object, rec as object, acts as object, pct as dynamic, now as dynamic) as boolean
+    st = r.visState[rec.path]
+    if st = invalid
+        st = { items: [] }
+        r.visState[rec.path] = st
+    end if
+    pending = false
+    for i = 0 to acts.Count() - 1
+        a = acts[i].a
+        if st.items.Count() <= i then st.items.Push({ since: invalid, fired: false, count: 0, appeared: false })
+        s = st.items[i]
+        if DKL_BoolField(a, "is_enabled", true)
+            limit = DKL_NumField(a, "log_limit", 1)
+            dur = DKL_NumField(a, "visibility_duration", 800)
+            if acts[i].disappear
+                threshold = DKL_NumField(a, "visibility_percentage", 0)
+                if pct > threshold
+                    s.appeared = true
+                    s.since = invalid
+                    s.fired = false
+                else if s.appeared
+                    if s.since = invalid then s.since = now
+                    if now - s.since >= dur
+                        DKV_FireVisibility(r, rec, a, s, limit, "disappear")
+                        s.appeared = false
+                        s.since = invalid
+                    else
+                        pending = true
+                    end if
+                end if
+            else
+                threshold = DKL_NumField(a, "visibility_percentage", 50)
+                if pct >= threshold and pct > 0
+                    if not s.fired
+                        if s.since = invalid then s.since = now
+                        if now - s.since >= dur
+                            DKV_FireVisibility(r, rec, a, s, limit, "visibility")
+                            s.fired = true
+                        else
+                            pending = true
+                        end if
+                    end if
+                else
+                    s.since = invalid
+                    s.fired = false
+                end if
+            end if
+        end if
+    end for
+    return pending
+end function
+
+sub DKV_FireVisibility(r as object, rec as object, a as object, s as object, limit as dynamic, kind as string)
+    if limit > 0 and s.count >= limit then return
+    s.count = s.count + 1
+    DKV_FireActions(r, [a], rec.path, kind)
+end sub
+
+sub DKV_ScheduleVisibility(r as object, pending as boolean)
+    if not pending
+        if r.visTimer <> invalid then r.visTimer.control = "stop"
+        return
+    end if
+    if r.visTimer = invalid
+        r.visTimer = DKV_NewNode("Timer", { repeat: false })
+        r.visTimer.observeField("fire", "DKV_OnVisibilityTimer")
+        r.root.appendChild(r.visTimer)
+    end if
+    r.visTimer.duration = r.options.visibilityInterval
+    r.visTimer.control = "start"
+end sub
+
+sub DKV_OnVisibilityTimer(event as object)
+    if m.dkv <> invalid then DKV_UpdateVisibility(m.dkv)
+end sub
+
+' A record left the tree: fire disappear actions of elements that had appeared.
+sub DKV_OnRecordGone(r as object, rec as object)
+    st = r.visState[rec.path]
+    if st = invalid then return
+    acts = DKV_VisibilityActions(rec.div)
+    for i = 0 to acts.Count() - 1
+        if acts[i].disappear and i < st.items.Count() and st.items[i].appeared and DKL_BoolField(acts[i].a, "is_enabled", true)
+            DKV_FireVisibility(r, rec, acts[i].a, st.items[i], DKL_NumField(acts[i].a, "log_limit", 1), "disappear")
+        end if
+    end for
+    r.visState.Delete(rec.path)
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Accessibility
+
+function DKV_AccessibleText(rec as object) as string
+    acc = DKL_Get(rec.div, "accessibility")
+    parts = []
+    d = DKL_Get(acc, "description")
+    if DKL_IsString(d) and d <> ""
+        parts.Push(d)
+    else if rec.type = "text"
+        parts.Push(DKL_StrField(rec.div, "text", ""))
+    else if rec.type = "input" or rec.type = "select"
+        parts.Push(DKL_StrField(rec.div, "hint_text", ""))
+    end if
+    sd = DKL_Get(acc, "state_description")
+    if DKL_IsString(sd) and sd <> "" then parts.Push(sd)
+    hint = DKL_Get(acc, "hint")
+    if DKL_IsString(hint) and hint <> "" then parts.Push(hint)
+    out = ""
+    for each p in parts
+        if p <> ""
+            if out <> "" then out = out + ". "
+            out = out + p
+        end if
+    end for
+    return out
+end function
+
+' Accessibility tree of the rendered card: [{ path, id, type, role, text, rect, focusable, focused, children }].
+function DKV_AccessibilityTree(r as object) as object
+    if r.layout = invalid then return []
+    return DKV_AccessibilityNode(r, r.layout)
+end function
+
+function DKV_AccessibilityNode(r as object, ln as object) as object
+    rec = r.nodes[ln.path]
+    if rec = invalid or ln.invisible then return []
+    acc = DKL_Get(rec.div, "accessibility")
+    mode = DKL_StrField(acc, "mode", "default")
+    if mode = "exclude" then return []
+    kids = []
+    for each c in ln.children
+        if not (ln.type = "tabs" and ln.tabs <> invalid and c.tabIndex <> ln.tabs.selected)
+            for each n in DKV_AccessibilityNode(r, c)
+                kids.Push(n)
+            end for
+        end if
+    end for
+    text = DKV_AccessibleText(rec)
+    if mode = "merge"
+        merged = text
+        for each k in kids
+            if k.text <> "" then merged = merged + " " + k.text
+        end for
+        text = merged.Trim()
+        kids = []
+    end if
+    role = DKL_StrField(acc, "type", "")
+    if role = "" then role = DKV_DefaultRole(rec)
+    focusable = DKV_IsFocusable(rec)
+    if text = "" and not focusable and mode <> "merge" then return kids
+    node = { path: rec.path, id: DKL_Get(rec.div, "id"), type: rec.type, role: role, text: text, rect: DKV_AbsRect(r, rec), focusable: focusable, focused: rec.focused, children: kids }
+    return [node]
+end function
+
+function DKV_DefaultRole(rec as object) as string
+    t = rec.type
+    if t = "text" then return "text"
+    if t = "image" or t = "gif" then return "image"
+    if t = "input" then return "edit_text"
+    if t = "select" then return "select"
+    if t = "slider" then return "slider"
+    if t = "switch" then return "checkbox"
+    if t = "tabs" then return "tab_bar"
+    if t = "pager" or t = "gallery" then return "list"
+    if DKV_HasActions(rec.div, "actions") then return "button"
+    return "none"
+end function
+
+' ---------------------------------------------------------------------------------------------
+' View actions (called by the runtime / integrator)
+
+' name: scroll_to | scroll_by | set_current_item | set_next_item | set_previous_item |
+'       focus_element | clear_focus | video | show_tooltip | hide_tooltip | relayout
+' Returns true when handled.
+function DKV_ViewAction(r as object, name as string, args = invalid as dynamic) as boolean
+    if args = invalid then args = {}
+    if name = "relayout"
+        DKV_Relayout(r)
+        return true
+    else if name = "clear_focus"
+        DKV_ClearFocus(r)
+        return true
+    else if name = "show_tooltip"
+        return DKV_ShowTooltip(r, DKL_Get(args, "id"), DKL_BoolField(args, "multiple", false), DKL_StrField(args, "__target_path"))
+    else if name = "hide_tooltip"
+        if r.tooltips[DKL_StrField(args, "id", "")] = invalid then return false
+        DKV_HideTooltip(r, DKL_Get(args, "id"))
+        return true
+    end if
+    targetPath = DKL_Get(args, "__target_path")
+    if DKL_IsString(targetPath)
+        rec = r.nodes[targetPath]
+    else
+        rec = DKV_FindById(r, DKL_Get(args, "id", DKL_Get(args, "element_id")))
+    end if
+    if rec = invalid then return false
+    animated = DKL_BoolField(args, "animated", true)
+    if name = "focus_element"
+        if not DKV_IsFocusable(rec)
+            ' Focus the first focusable inside the element.
+            for each f in r.focusables
+                if DKV_IsWithin(r, r.nodes[f.path], rec.path)
+                    DKV_FocusPath(r, f.path)
+                    return true
+                end if
+            end for
+            return false
+        end if
+        DKV_FocusPath(r, rec.path)
+        return true
+    else if name = "set_cursor_position"
+        return DKV_SetCursor(r, rec, DKL_Get(args, "position"))
+    else if name = "video"
+        if rec.type <> "video" then return false
+        DKV_VideoControl(r, rec, DKL_StrField(args, "action", "start"))
+        return true
+    else if name = "set_current_item"
+        DKV_SetCurrentItem(r, rec, DKL_NumField(args, "item", 0), animated)
+        return true
+    else if name = "set_next_item" or name = "set_previous_item"
+        stepN = DKL_NumField(args, "step", 1)
+        if name = "set_previous_item" then stepN = -stepN
+        DKV_SetCurrentItem(r, rec, DKV_CurrentItem(r, rec) + stepN, animated, DKL_StrField(args, "overflow", "clamp"))
+        return true
+    else if name = "scroll_to"
+        dest = DKL_Get(args, "destination", {})
+        dt = DKL_StrField(dest, "type", "index")
+        if dt = "index"
+            DKV_SetCurrentItem(r, rec, DKL_NumField(dest, "item_index", DKL_NumField(dest, "value", 0)), animated)
+        else if dt = "offset"
+            if rec.type = "tabs" then return false
+            DKV_ScrollTo(r, rec, DKV_Px(r, DKL_NumField(dest, "value", 0)), animated)
+        else if dt = "start"
+            if rec.type = "tabs" or rec.type = "pager"
+                DKV_SetCurrentItem(r, rec, 0, animated)
+            else
+                DKV_ScrollTo(r, rec, 0, animated)
+            end if
+        else if dt = "end"
+            if rec.type = "tabs" or rec.type = "pager"
+                DKV_SetCurrentItem(r, rec, DKV_ItemCount(rec) - 1, animated)
+            else
+                DKV_ScrollTo(r, rec, DKV_MaxOffset(rec), animated)
+            end if
+        else
+            return false
+        end if
+        return true
+    else if name = "scroll_by"
+        overflow = DKL_StrField(args, "overflow", "clamp")
+        count = DKL_NumField(args, "item_count", 0)
+        if count <> 0
+            DKV_SetCurrentItem(r, rec, DKV_CurrentItem(r, rec) + count, animated, overflow)
+        end if
+        off = DKL_NumField(args, "offset", 0)
+        if off <> 0 and rec.type <> "tabs"
+            target = DKV_ScrollOffset(r, rec) + DKV_Px(r, off)
+            if overflow = "ring"
+                hi = DKV_MaxOffset(rec)
+                if target > hi then target = 0
+                if target < 0 then target = hi
+            end if
+            DKV_ScrollTo(r, rec, target, animated)
+        end if
+        return true
+    end if
+    return false
+end function

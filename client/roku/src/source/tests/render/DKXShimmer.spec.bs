@@ -1,0 +1,280 @@
+import "pkg:/components/divkit/render/DKXShimmer.bs"
+
+namespace tests
+    @suite("Reference shimmer pixels and lifecycle")
+    class DKXShimmerTests extends rooibos.BaseTestSuite
+        private r
+        private host
+
+        protected override function beforeEach()
+            m.host = DKXT_Host()
+            m.host.shimmerCalls = []
+            m.host.renderShimmer = function(job, path, id)
+                m.shimmerCalls.Push({ job: job, path: path, id: id })
+                return true
+            end function
+            m.r = DKV_Create(CreateObject("roSGNode", "Group"), m.host, { scale: 1, animations: true, loadImages: false })
+        end function
+
+        protected override function afterEach()
+            for each path in m.r.nodes
+                DKX_Detach(m.r, m.r.nodes[path])
+            end for
+            DKV_Destroy(m.r)
+        end function
+
+        private function add(path = "0" as string) as object
+            rec = DKXT_Record(path, { type: "image", extensions: [{ id: "shimmer" }] })
+            m.r.nodes[path] = rec
+            DKX_Sync(m.r, rec)
+            return rec
+        end function
+
+        private function redBlue(angle = 0 as double) as object
+            return { width: 4, height: 2, elapsed: 0.5#, params: { duration: 2, angle: angle, colors: ["#FF0000", "#0000FF"], locations: [0, 1] } }
+        end function
+
+        private function pixel(frame as object, x as integer, y as integer) as object
+            offset = (y * frame.width + x) * 4
+            return [frame.pixels[offset], frame.pixels[offset + 1], frame.pixels[offset + 2], frame.pixels[offset + 3]]
+        end function
+
+        @describe("Platform reference geometry and full RGBA output")
+        @it("uses Android shader-axis translation and reverse movement rather than sampled stops")
+        function _()
+            horizontal = DKXS_Raster(m.redBlue())
+            m.assertTrue(horizontal.ok, horizontal.error)
+            m.assertEqual(m.pixel(horizontal, 0, 0), [96, 0, 159, 255])
+            m.assertEqual(m.pixel(DKXS_Raster(m.redBlue(90)), 0, 0), [64, 0, 191, 255])
+            m.assertEqual(m.pixel(DKXS_Raster(m.redBlue(180)), 0, 0), [255, 0, 0, 255])
+            m.assertEqual(m.pixel(DKXS_Raster(m.redBlue(270)), 0, 0), [255, 0, 0, 255])
+            job = m.redBlue(30)
+            job.width = 8
+            job.height = 4
+            m.assertEqual(m.pixel(DKXS_Raster(job), 1, 0), [56, 0, 199, 255])
+        end function
+
+        @it("preserves iOS square-aspect-fill geometry and distinct public defaults")
+        function _()
+            job = m.redBlue(90)
+            job.width = 8
+            job.elapsed = 1#
+            job.reference = "ios"
+            m.assertEqual(m.pixel(DKXS_Raster(job), 0, 0), [161, 32, 135, 255])
+            job.reference = "android"
+            m.assertEqual(m.pixel(DKXS_Raster(job), 0, 0), [191, 0, 64, 255])
+            m.assertEqual(m.pixel(DKXS_Raster({ width: 1, height: 1 }), 0, 0), [127, 127, 127, 255])
+            m.assertEqual(m.pixel(DKXS_Raster({ width: 1, height: 1, reference: "ios" }), 0, 0), [233, 233, 233, 255])
+        end function
+
+        @it("reproduces native Generic RGB middle gray rather than interpolating sRGB bytes")
+        function _()
+            job = { reference: "ios", width: 257, height: 3, elapsed: 1, params: { duration: 2, colors: ["#000000", "#FFFFFF"], locations: [0, 1] } }
+            ' Native 1x Core Animation fixture: center premultiplied RGBA.
+            m.assertEqual(m.pixel(DKXS_Raster(job), 128, 1), [146, 146, 146, 255])
+            job.reference = "android"
+            m.assertEqual(m.pixel(DKXS_Raster(job), 128, 1), [128, 128, 128, 255])
+        end function
+
+        @it("interpolates transparent iOS colors in native working space before premultiplication")
+        function _()
+            job = { reference: "ios", width: 257, height: 3, elapsed: 1, params: { duration: 2, colors: ["#00FF0000", "#800000FF"], locations: [0, 1] } }
+            actual = m.pixel(DKXS_Raster(job), 128, 1)
+            ' Native 1x fixture [37,8,37,64]; allow one premultiplied byte
+            ' for ICC transform precision and straight-PNG quantization.
+            expected = [37, 8, 37, 64]
+            for channel = 0 to 2
+                premultiplied = Int(actual[channel] * actual[3] / 255# + 0.5#)
+                m.assertTrue(Abs(premultiplied - expected[channel]) <= 1)
+            end for
+            m.assertEqual(actual[3], expected[3])
+        end function
+
+        @it("keeps transparent stop colors straight until composition and clips rounded alpha analytically")
+        function _()
+            job = { width: 8, height: 8, elapsed: 1, params: { duration: 2, colors: ["#80FFFFFF", "#80FFFFFF"], locations: [0, 1], corner_radius: { "top-left": 4, "top-right": 1, "bottom-left": 0, "bottom-right": 2 } } }
+            frame = DKXS_Raster(job)
+            m.assertTrue(frame.ok, frame.error)
+            m.assertEqual(m.pixel(frame, 0, 0), [0, 0, 0, 0])
+            corner = m.pixel(frame, 1, 0)
+            m.assertEqual([corner[0], corner[1], corner[2]], [255, 255, 255])
+            m.assertTrue(corner[3] > 0 and corner[3] < 128)
+            m.assertEqual(m.pixel(frame, 0, 7), [255, 255, 255, 128])
+            job.width = 1
+            job.height = 1
+            job.params.corner_radius = {}
+            job.params.colors = ["#00FF0000", "#800000FF"]
+            m.assertEqual(m.pixel(DKXS_Raster(job), 0, 0), [128, 0, 128, 64])
+        end function
+
+        @it("keeps hard stops and rejects invalid input budgets and cancelled work explicitly")
+        function _()
+            job = m.redBlue()
+            job.params.colors = ["#FF0000", "#00FF00", "#0000FF"]
+            job.params.locations = [0, 0.5#, 0.5#]
+            frame = DKXS_Raster(job)
+            m.assertEqual(m.pixel(frame, 0, 0), [0, 0, 255, 255])
+            job.params.locations = [0, 1]
+            m.assertEqual(DKXS_Raster(job).error, "shimmer_invalid_stops")
+            job = m.redBlue()
+            job.limits = { maxPixels: 1 }
+            m.assertEqual(DKXS_Raster(job).error, "visual_pixel_limit")
+            cancelled = { isCancelled: function()
+                return true
+            end function }
+            m.assertEqual(DKXS_Raster(m.redBlue(), cancelled).error, "visual_cancelled")
+        end function
+
+        @describe("Image-preview and asynchronous raster lifecycle")
+        @it("shares animation phase across late attachments and freezes actual phase when motion is disabled")
+        function _()
+            first = m.add()
+            DKX_Tick(m.r, 0.4#)
+            second = m.add("1")
+            m.assertEqual(first.dkxShimmer.time, second.dkxShimmer.time)
+            m.assertTrue(Abs(second.dkxShimmer.time - 0.4#) < 0.00001#)
+            m.r.options.animations = false
+            DKX_Tick(m.r, 10)
+            m.assertTrue(Abs(first.dkxShimmer.time - 0.4#) < 0.00001#)
+        end function
+
+        @it("coalesces raster requests and rejects stale detached completions")
+        function _()
+            m.host.presented = []
+            m.host.cancelled = []
+            m.host.released = []
+            m.host.shimmerPresented = function(path, id)
+                m.presented.Push({ path: path, id: id })
+            end function
+            m.host.cancelShimmer = function(path, id)
+                m.cancelled.Push({ path: path, id: id })
+            end function
+            m.host.releaseShimmer = function(path)
+                m.released.Push(path)
+            end function
+            rec = m.add()
+            first = m.host.shimmerCalls[0]
+            DKX_Tick(m.r, 0.2#)
+            DKX_Tick(m.r, 0.3#)
+            m.assertEqual(m.host.shimmerCalls.Count(), 1)
+            m.assertTrue(DKX_ShimmerLoaded(m.r, rec.path, first.id, "tmp:/shimmer_test_1.png", ""))
+            m.assertEqual(m.host.shimmerCalls.Count(), 2)
+            m.assertTrue(Abs(m.host.shimmerCalls[1].job.elapsed - 0.5#) < 0.00001#)
+            DKXS_Presented(m.r, rec)
+            DKXS_Presented(m.r, rec)
+            m.assertEqual(m.host.presented, [{ path: rec.path, id: first.id }])
+            m.assertFalse(DKX_ShimmerLoaded(m.r, rec.path, first.id, "tmp:/stale.png", ""))
+            pending = rec.dkxShimmer.pending.id
+            DKX_Detach(m.r, rec)
+            m.assertEqual(m.host.cancelled, [{ path: rec.path, id: pending }])
+            m.assertEqual(m.host.released, [rec.path])
+            m.assertFalse(DKX_ShimmerLoaded(m.r, rec.path, pending, "tmp:/detached.png", ""))
+        end function
+
+        @it("does not display an old-size bitmap when configuration changes during a pending Task")
+        function _()
+            rec = m.add()
+            old = rec.dkxShimmer.pending.id
+            rec.w = 20
+            DKX_Sync(m.r, rec)
+            m.assertTrue(DKX_ShimmerLoaded(m.r, rec.path, old, "tmp:/old_size.png", ""))
+            m.assertEqual(rec.dkxShimmer.poster.uri, "")
+            m.assertEqual(m.host.shimmerCalls[1].job.width, 20)
+            m.assertEqual(m.host.shimmerCalls.Count(), 2)
+        end function
+
+        @it("accepts synchronous host completion without installing a duplicate request")
+        function _()
+            m.host.renderer = m.r
+            m.host.renderShimmer = function(job, path, id)
+                m.shimmerCalls.Push({ job: job, path: path, id: id })
+                return DKX_ShimmerLoaded(m.renderer, path, id, "tmp:/synchronous.png", "")
+            end function
+            rec = m.add()
+            m.assertEqual(rec.dkxShimmer.poster.uri, "tmp:/synchronous.png")
+            m.assertInvalid(rec.dkxShimmer.pending)
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.host.shimmerCalls.Count(), 1)
+        end function
+
+        @it("restores normal media fallback and reports failures once until configuration changes")
+        function _()
+            rec = DKXT_Record("0", { type: "image", extensions: [{ id: "shimmer" }] })
+            rec.content = CreateObject("roSGNode", "Group")
+            rec.group.appendChild(rec.content)
+            rec.ext.placeholder = CreateObject("roSGNode", "Group")
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            m.assertEqual(rec.dkxShimmer.layer.getParent(), rec.content)
+            m.assertFalse(rec.ext.placeholder.visible)
+            m.assertTrue(DKX_ShimmerLoaded(m.r, rec.path, rec.dkxShimmer.pending.id, "", "test_raster_error"))
+            m.assertTrue(rec.ext.placeholder.visible)
+            m.assertFalse(rec.dkxShimmer.layer.visible)
+            DKX_Tick(m.r, 1)
+            m.assertTrue(rec.ext.placeholder.visible)
+            m.assertEqual(m.host.shimmerCalls.Count(), 1)
+            m.assertEqual(m.host.events.Count(), 1)
+            m.assertEqual(m.host.events[0].data.reason, "test_raster_error")
+            rec.w = 20
+            DKX_Sync(m.r, rec)
+            m.assertEqual(m.host.shimmerCalls.Count(), 2)
+            m.assertFalse(rec.ext.placeholder.visible)
+        end function
+
+        @it("honors Android preview precedence and restores iOS preview visibility correctly on load and detach")
+        function _()
+            rec = DKXT_Record("0", { type: "image", extensions: [{ id: "shimmer" }] })
+            rec.ext.placeholder = CreateObject("roSGNode", "Group")
+            rec.ext.preview = { visible: true, loadStatus: "ready" }
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            m.assertFalse(rec.dkxShimmer.layer.visible)
+            m.assertTrue(rec.ext.preview.visible)
+            m.assertEqual(m.host.shimmerCalls.Count(), 0)
+            m.r.options.shimmerReference = "ios"
+            DKX_Sync(m.r, rec)
+            m.assertTrue(rec.dkxShimmer.layer.visible)
+            m.assertFalse(rec.ext.preview.visible)
+            m.assertFalse(rec.ext.placeholder.visible)
+            rec.ext.loaded = true
+            DKX_Tick(m.r, 0.1#)
+            m.assertFalse(rec.dkxShimmer.layer.visible)
+            m.assertFalse(rec.ext.preview.visible)
+            DKX_Detach(m.r, rec)
+            m.assertFalse(rec.ext.preview.visible)
+        end function
+
+        @it("does not mistake a pending preview for a loaded preview and observes source readiness without ticks")
+        function _()
+            rec = DKXT_Record("0", { type: "image", extensions: [{ id: "shimmer" }] })
+            rec.ext.preview = { visible: true, loadStatus: "loading", isSameNode: function(node)
+                return node.id = "preview"
+            end function }
+            m.r.nodes["0"] = rec
+            DKX_Sync(m.r, rec)
+            m.assertTrue(rec.dkxShimmer.layer.visible)
+            m.assertFalse(rec.ext.preview.visible)
+            m.r.options.animations = false
+            context = { dkv: m.r, sourceStatus: DKXS_OnSourceStatus }
+            event = {
+                getRoSGNode: function()
+                    return { id: "preview" }
+                end function
+            }
+            rec.ext.preview.loadStatus = "ready"
+            context.sourceStatus(event)
+            m.assertFalse(rec.dkxShimmer.layer.visible)
+            m.assertTrue(rec.ext.preview.visible)
+            rec.ext.poster = { loadStatus: "ready", isSameNode: function(node)
+                return node.id = "image"
+            end function }
+            rec.ext.preview.loadStatus = "failed"
+            event.getRoSGNode = function()
+                return { id: "image" }
+            end function
+            context.sourceStatus(event)
+            m.assertFalse(rec.dkxShimmer.layer.visible)
+            m.assertFalse(rec.ext.loaded = true)
+        end function
+    end class
+end namespace

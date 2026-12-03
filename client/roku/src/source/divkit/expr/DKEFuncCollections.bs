@@ -1,0 +1,277 @@
+' Array and dict functions (port of funcs/array.ts and funcs/dict.ts).
+
+sub DKE_RegisterArray(reg as object)
+    getters = [
+        ["String", "string"], ["Number", "number"], ["Integer", "integer"], ["Boolean", "boolean"],
+        ["Color", "color"], ["Url", "url"]
+    ]
+    for each g in getters
+        DKE_RegTyped(reg, "getArray" + g[0], ["array", "integer"], DKE_FnArrayGet, g[1])
+        DKE_RegTyped(reg, "get" + g[0] + "FromArray", ["array", "integer"], DKE_FnArrayGet, g[1])
+        DKE_RegTyped(reg, "getArrayOpt" + g[0], ["array", "integer", g[1]], DKE_FnArrayGetOpt, g[1])
+        DKE_RegTyped(reg, "getOpt" + g[0] + "FromArray", ["array", "integer", g[1]], DKE_FnArrayGetOpt, g[1])
+        if g[1] = "color" or g[1] = "url"
+            DKE_RegTyped(reg, "getArrayOpt" + g[0], ["array", "integer", "string"], DKE_FnArrayGetOpt, g[1])
+            DKE_RegTyped(reg, "getOpt" + g[0] + "FromArray", ["array", "integer", "string"], DKE_FnArrayGetOpt, g[1])
+        end if
+    end for
+    DKE_RegTyped(reg, "getArrayFromArray", ["array", "integer"], DKE_FnArrayGet, "array")
+    DKE_RegTyped(reg, "getDictFromArray", ["array", "integer"], DKE_FnArrayGet, "dict")
+    DKE_RegTyped(reg, "getOptArrayFromArray", ["array", "integer"], DKE_FnArrayGetOpt, "array")
+    DKE_RegTyped(reg, "getOptDictFromArray", ["array", "integer"], DKE_FnArrayGetOpt, "dict")
+    DKE_RegFunc(reg, "len", ["array"], DKE_FnCollectionLen)
+
+    for each g in [["getString", "string"], ["getInteger", "integer"], ["getNumber", "number"], ["getBoolean", "boolean"], ["getUrl", "url"], ["getColor", "color"], ["getArray", "array"], ["getDict", "dict"]]
+        DKE_RegTypedMethod(reg, g[0], ["array", "integer"], DKE_FnArrayGet, g[1])
+    end for
+    DKE_RegMethod(reg, "isEmpty", ["array"], DKE_FnCollectionIsEmpty)
+    DKE_RegMethod(reg, "filter", ["array", "function"], DKE_FnArrayFilter)
+end sub
+
+sub DKE_RegTyped(reg as object, name as string, sig as object, cb as function, evalType as string)
+    DKE_RegFunc(reg, name, sig, cb)
+    reg.funcs[name].Peek().valueType = evalType
+end sub
+
+sub DKE_RegTypedMethod(reg as object, name as string, sig as object, cb as function, evalType as string)
+    DKE_RegMethod(reg, name, sig, cb)
+    reg.methods[name].Peek().valueType = evalType
+end sub
+
+function DKE_ArrayGetValue(args as object, evalType as string) as object
+    arr = args[0].v
+    idx& = args[1].v
+    n = arr.Count()
+    if idx& < 0 or idx& >= n
+        throw DKE_Error("Requested index (" + idx&.ToStr() + ") out of bounds array size (" + n.ToStr() + ").")
+    end if
+    i% = idx&
+    return DKE_ConvertJsValue(arr[i%], evalType)
+end function
+
+function DKE_FnArrayGet(ec as object, args as object) as object
+    return DKE_ArrayGetValue(args, ec.currentDef.valueType)
+end function
+
+' Fallback handling shared by the array and dict Opt getters.
+function DKE_OptFallback(fallback as dynamic, evalType as string) as object
+    if evalType = "array" then return DKE_Val("array", [])
+    if evalType = "dict" then return DKE_Val("dict", DK_Dict())
+    value = fallback.v
+    if evalType = "color"
+        value = DKE_TransformColor(value)
+    else if evalType = "url"
+        DKE_CheckUrl(value)
+    end if
+    return DKE_Val(evalType, value)
+end function
+
+function DKE_FnArrayGetOpt(ec as object, args as object) as object
+    evalType = ec.currentDef.valueType
+    try
+        return DKE_ArrayGetValue(args, evalType)
+    catch e
+    end try
+    return DKE_OptFallback(args[2], evalType)
+end function
+
+function DKE_FnCollectionLen(ec as object, args as object) as object
+    return DKE_Int(args[0].v.Count())
+end function
+
+function DKE_FnCollectionIsEmpty(ec as object, args as object) as object
+    return DKE_Bool(args[0].v.Count() = 0)
+end function
+
+function DKE_FnArrayFilter(ec as object, args as object) as object
+    arr = args[0].v
+    fn = args[1]
+    out = []
+    for each it in arr
+        matchers = []
+        if DK_IsString(it)
+            if DKE_ParseColor(it) <> invalid then matchers.Push([DKE_Val("color", it)])
+            if DKE_IsValidUrl(it) then matchers.Push([DKE_Val("url", it)])
+            matchers.Push([DKE_Str(it)])
+        else if DK_IsIntegerType(it)
+            matchers.Push([DKE_Int(it)])
+        else if DK_IsFloatType(it)
+            d# = it
+            if DKE_IsIntegralDouble(d#)
+                if not DKE_DoubleFitsLong(d#) then throw DKE_Error("Integer overflow.")
+                matchers.Push([DKE_Int(d#)])
+            end if
+            matchers.Push([DKE_Num(d#)])
+        else if DK_IsArray(it)
+            matchers.Push([DKE_Val("array", it)])
+        else if DK_IsDict(it)
+            matchers.Push([DKE_Val("dict", it)])
+        else if DK_IsBool(it)
+            matchers.Push([DKE_Bool(it)])
+        else if it = invalid
+            throw DKE_Error("Incorrect value type: Null")
+        else
+            throw DKE_Error("Incorrect value type: Undefined")
+        end if
+
+        fnMatch = { type: "missing" }
+        for each m in matchers
+            fnMatch = DKE_FindBestMatched(fn.v, m)
+            if fnMatch.type = "match" then exit for
+        end for
+        if fnMatch.type <> "match"
+            first = fn.v[0]
+            name = "Function"
+            if first <> invalid and first.name <> invalid and first.name <> "" then name = first.name
+            DKE_ThrowMatchError(name, matchers[0], fnMatch, true)
+        end if
+        selected = fnMatch.func
+        value = DKE_ConvertJsValue(it, selected.args[0].type)
+        res = DKE_InvokeDef(ec, selected, [value])
+        if res.t <> "boolean" then throw DKE_Error("Function must return boolean value.")
+        if res.v then out.Push(it)
+    end for
+    return DKE_Val("array", out)
+end function
+
+' ---------------------------------------------------------------- dict
+
+sub DKE_RegisterDict(reg as object)
+    getters = [["String", "string"], ["Number", "number"], ["Integer", "integer"], ["Boolean", "boolean"], ["Color", "color"], ["Url", "url"]]
+    for each g in getters
+        DKE_RegTyped(reg, "getDict" + g[0], ["dict", "string..."], DKE_FnDictGet, g[1])
+        DKE_RegTyped(reg, "get" + g[0] + "FromDict", ["dict", "string..."], DKE_FnDictGet, g[1])
+        fallbackTypes = [g[1]]
+        if g[1] = "color" then fallbackTypes = ["color", "string"]
+        if g[1] = "url" then fallbackTypes = ["string", "url"]
+        for each ft in fallbackTypes
+            DKE_RegTyped(reg, "getDictOpt" + g[0], [ft, "dict", "string..."], DKE_FnDictGetOpt, g[1])
+            DKE_RegTyped(reg, "getOpt" + g[0] + "FromDict", [ft, "dict", "string..."], DKE_FnDictGetOpt, g[1])
+        end for
+    end for
+    DKE_RegTyped(reg, "getDictFromDict", ["dict", "string..."], DKE_FnDictGet, "dict")
+    DKE_RegTyped(reg, "getArrayFromDict", ["dict", "string..."], DKE_FnDictGet, "array")
+    DKE_RegTyped(reg, "getOptArrayFromDict", ["dict", "string..."], DKE_FnDictGetOptComplex, "array")
+    DKE_RegTyped(reg, "getOptDictFromDict", ["dict", "string..."], DKE_FnDictGetOptComplex, "dict")
+    DKE_RegFunc(reg, "len", ["dict"], DKE_FnCollectionLen)
+    DKE_RegFunc(reg, "getDictKeys", ["dict"], DKE_FnDictKeys)
+    DKE_RegFunc(reg, "getDictValues", ["dict"], DKE_FnDictValues)
+
+    for each g in [["getString", "string"], ["getBoolean", "boolean"], ["getInteger", "integer"], ["getNumber", "number"], ["getUrl", "url"], ["getColor", "color"], ["getArray", "array"], ["getDict", "dict"]]
+        DKE_RegTypedMethod(reg, g[0], ["dict", "string..."], DKE_FnDictGet, g[1])
+    end for
+    DKE_RegMethod(reg, "containsKey", ["dict", "string"], DKE_FnDictContainsKey)
+    DKE_RegMethod(reg, "isEmpty", ["dict"], DKE_FnCollectionIsEmpty)
+    DKE_RegMethod(reg, "getKeys", ["dict"], DKE_FnDictKeys)
+    DKE_RegMethod(reg, "getValues", ["dict"], DKE_FnDictValues)
+end sub
+
+' JavaScript property lookup semantics on a plain JSON value; returns { found, value }.
+function DKE_GetJsProp(cur as dynamic, key as string) as object
+    if DK_IsDict(cur)
+        if cur.DoesExist(key) then return { found: true, value: cur[key] }
+    else if DK_IsArray(cur)
+        idx = DKE_JsArrayIndex(key)
+        if idx >= 0 and idx < cur.Count() then return { found: true, value: cur[idx] }
+        if key = "length" then return { found: true, value: DK_ToLong(cur.Count()) }
+    end if
+    return { found: false }
+end function
+
+function DKE_JsArrayIndex(key as string) as integer
+    if key = "" or Len(key) > 9 then return -1
+    if Len(key) > 1 and Left(key, 1) = "0" then return -1
+    for i = 1 to Len(key)
+        c = Asc(Mid(key, i, 1))
+        if c < 48 or c > 57 then return -1
+    end for
+    return key.ToInt()
+end function
+
+function DKE_DictGetValue(args as object, firstPathIdx as integer, evalType as string) as object
+    if args.Count() <= firstPathIdx then throw DKE_Error("Non empty argument list is required.")
+    cur = args[firstPathIdx - 1].v
+    for i = firstPathIdx to args.Count() - 1
+        key = args[i].v
+        if cur = invalid then throw DKE_Error("Missing property " + Chr(34) + key + Chr(34) + " in the dict.")
+        r = DKE_GetJsProp(cur, key)
+        if not r.found then throw DKE_Error("Missing property " + Chr(34) + key + Chr(34) + " in the dict.")
+        cur = r.value
+    end for
+    return DKE_ConvertJsValue(cur, evalType)
+end function
+
+function DKE_FnDictGet(ec as object, args as object) as object
+    return DKE_DictGetValue(args, 1, ec.currentDef.valueType)
+end function
+
+function DKE_FnDictGetOpt(ec as object, args as object) as object
+    evalType = ec.currentDef.valueType
+    try
+        return DKE_DictGetValue(args, 2, evalType)
+    catch e
+    end try
+    return DKE_OptFallback(args[0], evalType)
+end function
+
+function DKE_FnDictGetOptComplex(ec as object, args as object) as object
+    evalType = ec.currentDef.valueType
+    try
+        return DKE_DictGetValue(args, 1, evalType)
+    catch e
+    end try
+    return DKE_OptFallback(invalid, evalType)
+end function
+
+' Object.keys order: array-index-like keys ascending first, then insertion order.
+function DKE_ObjectKeys(d as object) as object
+    idxKeys = []
+    other = []
+    if DK_IsArray(d)
+        for i = 0 to d.Count() - 1
+            idxKeys.Push(i.ToStr())
+        end for
+        return idxKeys
+    end if
+    for each k in d
+        if DKE_JsArrayIndex(k) >= 0
+            idxKeys.Push(k)
+        else
+            other.Push(k)
+        end if
+    end for
+    if idxKeys.Count() > 1
+        nums = []
+        for each k in idxKeys
+            nums.Push(k.ToInt())
+        end for
+        nums.Sort()
+        idxKeys = []
+        for each n in nums
+            idxKeys.Push(n.ToStr())
+        end for
+    end if
+    idxKeys.Append(other)
+    return idxKeys
+end function
+
+function DKE_FnDictKeys(ec as object, args as object) as object
+    return DKE_Val("array", DKE_ObjectKeys(args[0].v))
+end function
+
+function DKE_FnDictValues(ec as object, args as object) as object
+    d = args[0].v
+    out = []
+    if DK_IsArray(d)
+        out.Append(d)
+    else
+        for each k in DKE_ObjectKeys(d)
+            out.Push(d[k])
+        end for
+    end if
+    return DKE_Val("array", out)
+end function
+
+function DKE_FnDictContainsKey(ec as object, args as object) as object
+    return DKE_Bool(DKE_GetJsProp(args[0].v, args[1].v).found)
+end function

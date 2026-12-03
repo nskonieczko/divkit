@@ -1,0 +1,191 @@
+namespace tests
+    @suite("DivKit runtime")
+    class RuntimeTests extends rooibos.BaseTestSuite
+        function card(extra = "" as string) as object
+            return DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"test","variables":[{"name":"n","type":"integer","value":0},{"name":"a","type":"array","value":[1,2]},{"name":"d","type":"dict","value":{"Key":1}}],` + extra + `"states":[{"state_id":0,"div":{"type":"text","text":"@{n}"}}]}}`))
+        end function
+
+        @describe("Reactive cards")
+        @it("evaluates properties after URL actions")
+        function _()
+            c = m.card()
+            c.handleAction({ url: "div-action://set_variable?name=n&value=42" })
+            m.assertEqual(c.getVariable("n").v, 42&)
+            m.assertEqual(c.resolve().text, 42&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("rejects typed mismatches without corrupting variables")
+        function _()
+            c = m.card()
+            c.handleAction({ typed: { type: "set_variable", variable_name: "n", value: { type: "string", value: "bad" } } })
+            m.assertEqual(c.getVariable("n").v, 0&)
+            m.assertEqual(c.getErrors(), ["Trying to set value with invalid type"])
+        end function
+
+        @it("mutates collections and preserves dictionary case")
+        function _()
+            c = m.card()
+            c.handleAction({ typed: { type: "array_insert_value", variable_name: "a", index: 1, value: { type: "integer", value: 3 } } })
+            c.handleAction({ typed: { type: "dict_set_value", variable_name: "d", key: "key", value: { type: "string", value: "lower" } } })
+            m.assertEqual(c.getVariable("a").v, [1&, 3&, 2&])
+            m.assertEqual(c.getVariable("d").v["Key"], 1&)
+            m.assertEqual(c.getVariable("d").v["key"], "lower")
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("fires a condition trigger only on a false-to-true edge")
+        function _()
+            c = m.card(`"variable_triggers":[{"condition":"@{n > 1}","actions":[{"url":"div-action://set_variable?name=n&value=7"}]}],`)
+            c.setVariable("n", 2)
+            m.assertEqual(c.getVariable("n").v, 7&)
+            c.setVariable("n", 3)
+            m.assertEqual(c.getVariable("n").v, 3&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("advances timers deterministically and pauses elapsed time")
+        function _()
+            c = m.card(`"timers":[{"id":"t","duration":100,"tick_interval":10,"value_variable":"n"}],`)
+            c.handleAction({ typed: { type: "timer", id: "t", action: "start" } })
+            c.advance(20)
+            m.assertEqual(c.getVariable("n").v, 20&)
+            c.handleAction({ typed: { type: "timer", id: "t", action: "pause" } })
+            c.advance(30)
+            m.assertEqual(c.getVariable("n").v, 20&)
+            c.handleAction({ typed: { type: "timer", id: "t", action: "resume" } })
+            c.advance(100)
+            m.assertEqual(c.getVariable("n").v, 100&)
+        end function
+
+        @it("rolls back transactional patches when a target is missing")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"p","states":[{"state_id":0,"div":{"type":"container","id":"target","items":[{"type":"text","text":"old"}]}}]}}`))
+            ok = c.applyPatch({ mode: "transactional", changes: [{ id: "target", items: [{ type: "text", text: "new" }] }, { id: "missing", items: [] }] })
+            m.assertFalse(ok)
+            m.assertEqual(c.resolve().items[0].text, "old")
+            m.assertTrue(c.applyPatch({ changes: [{ id: "target", items: [{ type: "text", text: "new" }] }] }))
+            m.assertEqual(c.resolve().text, "new")
+        end function
+
+        @it("replaces a patch target itself with zero or several sibling divs")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"p","states":[{"state_id":0,"div":{"type":"container","items":[{"type":"text","id":"a","text":"old"},{"type":"text","id":"b","text":"keep"}]}}]}}`))
+            m.assertTrue(c.applyPatch({ changes: [{ id: "a", items: [{ type: "text", text: "one" }, { type: "text", text: "two" }] }] }))
+            m.assertEqual(c.resolve().items.Count(), 3)
+            m.assertEqual(c.resolve().items[0].text, "one")
+            m.assertEqual(c.resolve().items[1].text, "two")
+            m.assertTrue(c.applyPatch({ changes: [{ id: "b" }] }))
+            m.assertEqual(c.resolve().items.Count(), 2)
+        end function
+
+        @it("keeps local mutations across repeated resolves")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"p","states":[{"state_id":0,"div":{"type":"text","id":"local","text":"@{n}","variables":[{"name":"n","type":"integer","value":1}]}}]}}`))
+            c.handleAction({ scope_id: "local", typed: { type: "set_variable", variable_name: "n", value: { type: "integer", value: 9 } } })
+            m.assertEqual(c.resolve().text, 9&)
+            m.assertEqual(c.resolve().text, 9&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("refreshes replaced scope declarations without resetting untouched siblings")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"patch","states":[{"state_id":0,"div":{"type":"container","items":[{"type":"text","id":"target","text":"old"},{"type":"text","id":"stable","text":"@{n}","variables":[{"name":"n","type":"integer","value":1}]}]}}]}}`))
+            c.setVariable("n", 9, "0/items/1")
+            m.assertTrue(c.applyPatch({ changes: [{ id: "target", items: [{ type: "container", id: "new", variables: [{ name: "typed", type: "integer", value: 12 }], items: [] }] }] }))
+            m.assertEqual(c.getVariable("typed", "0/items/0").v, 12&)
+            m.assertEqual(c.getVariable("n", "0/items/1").v, 9&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("rejects malformed patches without reporting successful application")
+        function _()
+            c = m.card()
+            m.assertFalse(c.applyPatch({}))
+            m.assertFalse(c.applyPatch({ changes: [] }))
+            m.assertFalse(c.applyPatch({ changes: [{ id: "target", items: "not an array" }] }))
+            m.assertFalse(c.applyPatch({ changes: [{ id: "target", items: [{ text: "missing type" }] }] }))
+            m.assertEqual(c.getErrors(), ["Incorrect patch", "Incorrect patch", "Incorrect patch", "Incorrect patch"])
+        end function
+
+        @it("rebuilds item-builder output when data changes")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"p","variables":[{"name":"data","type":"array","value":[{"title":"old"}]}],"states":[{"state_id":0,"div":{"type":"gallery","item_builder":{"data":"@{data}","prototypes":[{"div":{"type":"text","variables":[{"name":"caption","type":"string","value":"@{it.getString('title')}"}],"text":"@{caption}"}}]}}}]}}`))
+            m.assertEqual(c.resolve().items[0].text, "old")
+            c.setVariable("data", [{ title: "new" }, { title: "second" }])
+            m.assertEqual(c.resolve().items[0].text, "new")
+            m.assertEqual(c.resolve().items.Count(), 2)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("tracks dynamically named variables in on-variable triggers")
+        function _()
+            c = m.card(`"variable_triggers":[{"condition":"@{getIntegerValue('n', 0) > 0}","mode":"on_variable","actions":[{"typed":{"type":"dict_set_value","variable_name":"d","key":"last","value":{"type":"integer","value":"@{n}"}}}]}],`)
+            c.setVariable("n", 4)
+            c.setVariable("n", 5)
+            m.assertEqual(c.getVariable("d").v["last"], 5&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("normalizes typed mutation colors")
+        function _()
+            c = m.card()
+            c.handleAction({ typed: { type: "array_set_value", variable_name: "a", index: 0, value: { type: "color", value: "#F00" } } })
+            m.assertEqual(c.getVariable("a").v[0], "#FFFF0000")
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("resolves nested state paths in a newly selected root state")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"states","states":[{"state_id":0,"div":{"type":"text","text":"old"}},{"state_id":1,"div":{"type":"state","id":"nested","states":[{"state_id":"first","div":{"type":"text","text":"first"}},{"state_id":"second","div":{"type":"text","text":"second"}}]}}]}}`))
+            c.handleAction({ typed: { type: "set_state", state_id: "1/nested/second" } })
+            m.assertEqual(c.resolve()["__active_div"].text, "second")
+            c.handleAction({ typed: { type: "set_state", state_id: "1/nested/missing" } })
+            m.assertEqual(c.resolve()["__active_div"].text, "second")
+            m.assertEqual(c.getErrors(), ["Cannot find state"])
+        end function
+
+        @it("expires stored values and preserves default global scope")
+        function _()
+            c = m.card()
+            c.handleAction({ url: "div-action://set_stored_value?name=value&type=integer&value=4&lifetime=1" })
+            m.assertEqual(c.store.get("value", "integer", invalid), 4&)
+            c.advance(1000)
+            m.assertInvalid(c.store.get("value", "integer", invalid))
+        end function
+
+        @it("finishes alternate animators at the last iteration endpoint")
+        function _()
+            c = m.card(`"animators":[{"id":"anim","type":"number_animator","variable_name":"n","start_value":0,"end_value":10,"duration":100,"repeat_count":{"type":"fixed","value":2},"direction":"alternate"}],`)
+            c.handleAction({ typed: { type: "animator_start", animator_id: "anim" } })
+            m.assertEqual(c.getErrors(), [])
+            m.assertEqual(c.running.Count(), 1)
+            c.advance(50)
+            m.assertEqual(c.getErrors(), [])
+            m.assertEqual(c.getVariable("n").v, 5&)
+            c.advance(150)
+            m.assertEqual(c.getVariable("n").v, 0&)
+            m.assertEqual(c.running.Count(), 0)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("evaluates timer callback actions at execution rather than start")
+        function _()
+            c = m.card(`"timers":[{"id":"t","duration":100,"end_actions":[{"typed":{"type":"dict_set_value","variable_name":"d","key":"last","value":{"type":"integer","value":"@{n}"}}}]}],`)
+            c.handleAction({ typed: { type: "timer", id: "t", action: "start" } })
+            c.setVariable("n", 8)
+            c.advance(100)
+            m.assertEqual(c.getVariable("d").v["last"], 8&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("leaves extension params uninterpreted while evaluating enabled")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"p","states":[{"state_id":0,"div":{"type":"text","text":"ok","extensions":[{"id":"test","is_enabled":"@{true}","params":{"literal":"@{not_a_variable}"}}]}}]}}`))
+            result = c.resolve()
+            m.assertEqual(result.extensions[0].is_enabled, true)
+            m.assertEqual(result.extensions[0].params["literal"], "@{not_a_variable}")
+            m.assertEqual(c.getErrors(), [])
+        end function
+    end class
+end namespace

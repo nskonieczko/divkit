@@ -1,0 +1,762 @@
+' A bounded 2D Lottie renderer. Unsupported composition features reject the asset,
+' rather than silently drawing a different animation. Geometry is scan-converted
+' into SceneGraph rectangles; no host-only playback or pre-rendered substitute.
+function DKX_LNumber(value as dynamic, fallback = 0 as dynamic) as dynamic
+    if DKL_IsNumber(value) then return value
+    return fallback
+end function
+
+function DKX_LDecode(data as dynamic) as object
+    try
+        return DKX_LDecodeChecked(data)
+    catch e
+        return { data: data, errors: ["Malformed Lottie composition: " + e.message] }
+    end try
+end function
+
+function DKX_LDecodeChecked(data as dynamic) as object
+    result = { data: data, errors: [] }
+    if not DKL_IsAA(data)
+        result.errors.Push("lottie_json must be a composition object")
+        return result
+    end if
+    for each name in ["w", "h", "fr"]
+        if DKX_LNumber(DKL_Get(data, name)) <= 0 then result.errors.Push("Missing positive composition " + name)
+    end for
+    if not DKL_IsNumber(DKL_Get(data, "ip")) or DKX_LNumber(DKL_Get(data, "op")) <= DKX_LNumber(DKL_Get(data, "ip")) then result.errors.Push("Invalid composition frame interval")
+    if not DKL_IsArray(DKL_Get(data, "layers")) then result.errors.Push("Missing composition layers")
+    assets = DKL_Arr(DKL_Get(data, "assets"))
+    if assets.Count() > 128 then result.errors.Push("Composition exceeds 128-asset budget")
+    ids = DKV_Dict()
+    for each asset in assets
+        id = DKL_StrField(asset, "id")
+        if id = "" or ids.DoesExist(id) then result.errors.Push("Asset IDs must be present and unique")
+        ids[id] = true
+        if not DKL_IsArray(DKL_Get(asset, "layers"))
+            if DKX_LNumber(DKL_Get(asset, "w")) <= 0 or DKX_LNumber(DKL_Get(asset, "h")) <= 0 or DKL_StrField(asset, "p") = "" then result.errors.Push("Image assets need positive dimensions and an image path")
+        end if
+    end for
+    if DKL_Get(data, "chars") <> invalid or DKL_Get(data, "fonts") <> invalid then result.errors.Push("Text/font assets are unsupported")
+    DKX_LValidateExpressions(data, result.errors)
+    layers = DKL_Arr(DKL_Get(data, "layers"))
+    DKX_LValidateLayers(layers, result.errors)
+    DKX_LValidateAssets(data, layers, result.errors, [], { layers: 0 })
+    return result
+end function
+
+sub DKX_LValidateLayers(layers as object, errors as object)
+    if layers.Count() > 64 then errors.Push("Composition exceeds 64-layer budget")
+    for each layer in layers
+        kind = DKX_LNumber(DKL_Get(layer, "ty"), -1)
+        if kind <> 0 and kind <> 1 and kind <> 2 and kind <> 3 and kind <> 4 then errors.Push("Unsupported layer type " + kind.ToStr())
+        DKX_LValidateCommon(layer, errors)
+        if DKL_Arr(DKL_Get(layer, "masksProperties")).Count() > 0 then errors.Push("Layer masks are unsupported")
+        if DKX_LNumber(DKL_Get(layer, "tt")) <> 0 or DKX_LNumber(DKL_Get(layer, "td")) <> 0 then errors.Push("Track mattes are unsupported")
+        if DKL_Get(layer, "tm") <> invalid then errors.Push("Time remapping is unsupported")
+        if DKX_LNumber(DKL_Get(layer, "ao")) <> 0 then errors.Push("Auto orientation is unsupported")
+        if DKX_LNumber(DKL_Get(layer, "sr"), 1) <= 0 then errors.Push("Nonpositive time stretch is unsupported")
+        DKX_LValidateTransform(DKL_Get(layer, "ks", {}), errors)
+        DKX_LValidateShapes(DKL_Arr(DKL_Get(layer, "shapes")), errors, 0)
+        if DKL_Get(layer, "parent") <> invalid
+            visited = []
+            current = layer
+            while DKL_Get(current, "parent") <> invalid
+                parentId = current.parent
+                repeated = false
+                for each prior in visited
+                    if prior = parentId then repeated = true
+                end for
+                if repeated
+                    errors.Push("Cyclic layer parenting")
+                    exit while
+                end if
+                visited.Push(parentId)
+                current = invalid
+                for each candidate in layers
+                    if DKL_Get(candidate, "ind") = parentId then current = candidate
+                end for
+                if current = invalid
+                    errors.Push("Missing parent layer")
+                    exit while
+                end if
+            end while
+        end if
+    end for
+end sub
+
+sub DKX_LValidateExpressions(value as dynamic, errors as object)
+    if DKL_IsArray(value)
+        for each item in value
+            DKX_LValidateExpressions(item, errors)
+        end for
+    else if DKL_IsAA(value)
+        if DKL_IsString(DKL_Get(value, "x")) then errors.Push("Lottie JavaScript expressions are unsupported")
+        for each key in value
+            DKX_LValidateExpressions(value[key], errors)
+        end for
+    end if
+end sub
+
+sub DKX_LValidateCommon(value as object, errors as object)
+    if DKX_LNumber(DKL_Get(value, "ddd")) <> 0 then errors.Push("3D layers are unsupported")
+    if DKX_LNumber(DKL_Get(value, "bm")) <> 0 then errors.Push("Blend modes are unsupported")
+    if DKL_Arr(DKL_Get(value, "ef")).Count() > 0 then errors.Push("Layer effects are unsupported")
+end sub
+
+sub DKX_LValidateTransform(transform as object, errors as object)
+    for each key in ["sk", "sa"]
+        property = DKL_Get(transform, key)
+        if DKL_IsAA(property)
+            if DKX_LNumber(DKL_Get(property, "a")) <> 0 or DKX_LNumber(DKL_Get(property, "k")) <> 0 then errors.Push("Skew transforms are unsupported")
+        end if
+    end for
+    for each key in ["rx", "ry", "rz", "or"]
+        if DKL_Get(transform, key) <> invalid then errors.Push("3D orientation properties are unsupported")
+    end for
+end sub
+
+sub DKX_LValidateShapes(shapes as object, errors as object, depth as integer)
+    if depth > 16
+        errors.Push("Shape nesting exceeds 16 levels")
+        return
+    end if
+    if shapes.Count() > 128 then errors.Push("Shape group exceeds 128 items")
+    nested = false
+    painted = false
+    for each shape in shapes
+        kind = DKL_StrField(shape, "ty")
+        if kind = "gr" then nested = true
+        if kind = "fl" or kind = "st" then painted = true
+        if kind <> "gr" and kind <> "tr" and kind <> "sh" and kind <> "rc" and kind <> "el" and kind <> "fl" and kind <> "st" then errors.Push("Unsupported shape/modifier: " + kind)
+        DKX_LValidateCommon(shape, errors)
+        if kind = "gr" then DKX_LValidateShapes(DKL_Arr(DKL_Get(shape, "it")), errors, depth + 1)
+        if kind = "tr" then DKX_LValidateTransform(shape, errors)
+        if kind = "st" and DKL_Arr(DKL_Get(shape, "d")).Count() > 0 then errors.Push("Dashed strokes are unsupported")
+        if kind = "sh"
+            property = DKL_Get(shape, "ks", {})
+            path = DKX_LValue(property, 0, invalid)
+            if not DKX_LValidPath(path) then errors.Push("Malformed path or unsupported path topology")
+            keys = DKL_Get(property, "k")
+            if DKL_IsArray(keys)
+                count = -1
+                for each keyframe in keys
+                    for each name in ["s", "e"]
+                        values = DKL_Arr(DKL_Get(keyframe, name))
+                        if values.Count() > 0
+                            if not DKX_LValidPath(values[0])
+                                errors.Push("Malformed animated path")
+                            else
+                                nextCount = values[0].v.Count()
+                                if count >= 0 and count <> nextCount then errors.Push("Animated path topology changes are unsupported")
+                                count = nextCount
+                            end if
+                        end if
+                    end for
+                end for
+            end if
+        end if
+    end for
+    if nested and painted then errors.Push("Styles spanning nested shape groups are unsupported")
+end sub
+
+function DKX_LValidPath(path as dynamic) as boolean
+    if not DKL_IsAA(path) then return false
+    vertices = DKL_Get(path, "v")
+    incoming = DKL_Get(path, "i")
+    outgoing = DKL_Get(path, "o")
+    if not DKL_IsArray(vertices) or not DKL_IsArray(incoming) or not DKL_IsArray(outgoing) then return false
+    if vertices.Count() < 1 or vertices.Count() > 256 then return false
+    if incoming.Count() <> vertices.Count() or outgoing.Count() <> vertices.Count() then return false
+    for i = 0 to vertices.Count() - 1
+        for each point in [vertices[i], incoming[i], outgoing[i]]
+            if not DKL_IsArray(point) then return false
+            if point.Count() <> 2 then return false
+            if not DKL_IsNumber(point[0]) or not DKL_IsNumber(point[1]) then return false
+        end for
+    end for
+    return true
+end function
+
+' Animated scalar/vector/path properties use the standard Bodymovin k/t/s/e/h
+' representation, including temporal cubic easing and spatial position tangents.
+function DKX_LValue(property as dynamic, frame as dynamic, fallback as dynamic) as dynamic
+    if not DKL_IsAA(property) then return fallback
+    if DKL_BoolField(property, "s", false)
+        return [DKX_LValue(DKL_Get(property, "x"), frame, 0), DKX_LValue(DKL_Get(property, "y"), frame, 0)]
+    end if
+    value = DKL_Get(property, "k", fallback)
+    if not DKL_IsArray(value) then return value
+    if value.Count() = 0 then return fallback
+    if not DKL_IsAA(value[0]) or DKL_Get(value[0], "t") = invalid then return value
+    index = 0
+    while index + 1 < value.Count() and frame >= DKX_LNumber(DKL_Get(value[index + 1], "t"))
+        index = index + 1
+    end while
+    keyframe = value[index]
+    start = DKL_Get(keyframe, "s")
+    if start = invalid and index > 0 then start = DKL_Get(value[index - 1], "e", DKL_Get(value[index - 1], "s", fallback))
+    if start = invalid then start = fallback
+    if index = value.Count() - 1 or DKL_BoolField(keyframe, "h", false)
+        return DKX_LUnwrapPath(start)
+    end if
+    finish = DKL_Get(keyframe, "e", DKL_Get(value[index + 1], "s", start))
+    span = DKX_LNumber(DKL_Get(value[index + 1], "t")) - DKX_LNumber(DKL_Get(keyframe, "t"))
+    progress = 0.0
+    if span > 0 then progress = DKL_Clamp((frame - DKX_LNumber(DKL_Get(keyframe, "t"))) / span, 0, 1)
+    if DKL_IsArray(start) and DKL_IsArray(finish)
+        if DKL_IsArray(DKL_Get(keyframe, "to")) and DKL_IsArray(DKL_Get(keyframe, "ti")) and start.Count() >= 2 and finish.Count() >= 2
+            eased = DKX_LEase(keyframe, progress, 0)
+            result = []
+            for axis = 0 to start.Count() - 1
+                result.Push(DKX_LCubic(start[axis], start[axis] + keyframe.to[axis], finish[axis] + keyframe.ti[axis], finish[axis], eased))
+            end for
+            return result
+        end if
+        result = []
+        for axis = 0 to start.Count() - 1
+            if axis >= finish.Count() then return DKX_LUnwrapPath(start)
+            result.Push(DKX_LLerp(start[axis], finish[axis], DKX_LEase(keyframe, progress, axis)))
+        end for
+        return DKX_LUnwrapPath(result)
+    end if
+    return DKX_LLerp(start, finish, DKX_LEase(keyframe, progress, 0))
+end function
+
+function DKX_LUnwrapPath(value as dynamic) as dynamic
+    if DKL_IsArray(value)
+        if value.Count() = 1 then return value[0]
+    end if
+    return value
+end function
+
+function DKX_LLerp(start as dynamic, finish as dynamic, progress as dynamic) as dynamic
+    if DKL_IsNumber(start) and DKL_IsNumber(finish) then return start + (finish - start) * progress
+    if DKL_IsArray(start) and DKL_IsArray(finish)
+        result = []
+        if start.Count() <> finish.Count() then return start
+        for i = 0 to start.Count() - 1
+            result.Push(DKX_LLerp(start[i], finish[i], progress))
+        end for
+        return result
+    end if
+    if DKX_LValidPath(start) and DKX_LValidPath(finish)
+        return { c: DKL_Get(start, "c", false), v: DKX_LLerp(start.v, finish.v, progress), i: DKX_LLerp(start.i, finish.i, progress), o: DKX_LLerp(start.o, finish.o, progress) }
+    end if
+    return start
+end function
+
+function DKX_LEase(keyframe as object, progress as dynamic, axis as integer) as dynamic
+    outgoing = DKL_Get(keyframe, "o")
+    incoming = DKL_Get(keyframe, "i")
+    if not DKL_IsAA(outgoing) or not DKL_IsAA(incoming) then return progress
+    x1 = DKX_LComponent(DKL_Get(outgoing, "x"), axis, 0)
+    y1 = DKX_LComponent(DKL_Get(outgoing, "y"), axis, 0)
+    x2 = DKX_LComponent(DKL_Get(incoming, "x"), axis, 1)
+    y2 = DKX_LComponent(DKL_Get(incoming, "y"), axis, 1)
+    lo = 0.0
+    hi = 1.0
+    t = progress
+    for i = 0 to 17
+        t = (lo + hi) / 2.0
+        if DKX_LCubic(0, x1, x2, 1, t) < progress
+            lo = t
+        else
+            hi = t
+        end if
+    end for
+    return DKX_LCubic(0, y1, y2, 1, t)
+end function
+
+function DKX_LComponent(value as dynamic, index as integer, fallback as dynamic) as dynamic
+    if DKL_IsArray(value)
+        if index < value.Count() then return DKX_LNumber(value[index], fallback)
+        if value.Count() > 0 then return DKX_LNumber(value[0], fallback)
+    end if
+    return DKX_LNumber(value, fallback)
+end function
+
+function DKX_LCubic(a as dynamic, b as dynamic, c as dynamic, d as dynamic, t as dynamic) as dynamic
+    u = 1 - t
+    return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d
+end function
+
+function DKX_LIdentity() as object
+    return [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+end function
+
+function DKX_LMultiply(a as object, b as object) as object
+    return [
+        a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1]
+        a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3]
+        a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]
+    ]
+end function
+
+function DKX_LPoint(matrix as object, point as object) as object
+    return [matrix[0] * point[0] + matrix[2] * point[1] + matrix[4], matrix[1] * point[0] + matrix[3] * point[1] + matrix[5]]
+end function
+
+function DKX_LTransform(transform as object, frame as dynamic) as object
+    position = DKX_LValue(DKL_Get(transform, "p"), frame, [0, 0])
+    anchor = DKX_LValue(DKL_Get(transform, "a"), frame, [0, 0])
+    scale = DKX_LValue(DKL_Get(transform, "s"), frame, [100, 100])
+    rotation = DKX_LValue(DKL_Get(transform, "r"), frame, 0) * 3.14159265358979 / 180.0
+    cs = Cos(rotation)
+    sn = Sin(rotation)
+    a = cs * scale[0] / 100.0
+    b = sn * scale[0] / 100.0
+    c = -sn * scale[1] / 100.0
+    d = cs * scale[1] / 100.0
+    return [a, b, c, d, position[0] - a * anchor[0] - c * anchor[1], position[1] - b * anchor[0] - d * anchor[1]]
+end function
+
+function DKX_LLayerTransform(layers as object, layer as object, frame as dynamic) as object
+    localFrame = (frame - DKX_LNumber(DKL_Get(layer, "st"))) / DKX_LNumber(DKL_Get(layer, "sr"), 1)
+    matrix = DKX_LTransform(DKL_Get(layer, "ks", {}), localFrame)
+    opacity = DKX_LValue(DKL_Get(DKL_Get(layer, "ks", {}), "o"), localFrame, 100) / 100.0
+    if DKL_Get(layer, "parent") <> invalid
+        for each parent in layers
+            if DKL_Get(parent, "ind") = layer.parent
+                inherited = DKX_LLayerTransform(layers, parent, frame)
+                matrix = DKX_LMultiply(inherited.matrix, matrix)
+                exit for
+            end if
+        end for
+    end if
+    return { matrix: matrix, opacity: opacity, frame: localFrame }
+end function
+
+function DKX_LGeometry(shape as object, frame as dynamic) as object
+    kind = DKL_StrField(shape, "ty")
+    points = []
+    closed = true
+    if kind = "sh"
+        path = DKX_LValue(DKL_Get(shape, "ks"), frame, invalid)
+        if not DKX_LValidPath(path) then return { points: [], closed: false }
+        closed = DKL_BoolField(path, "c", false)
+        vertices = path.v
+        points.Push(vertices[0])
+        segments = vertices.Count() - 1
+        if closed then segments = segments + 1
+        for i = 0 to segments - 1
+            nextIndex = (i + 1) mod vertices.Count()
+            start = vertices[i]
+            finish = vertices[nextIndex]
+            control1 = [start[0] + path.o[i][0], start[1] + path.o[i][1]]
+            control2 = [finish[0] + path.i[nextIndex][0], finish[1] + path.i[nextIndex][1]]
+            for stepIndex = 1 to 12
+                t = stepIndex / 12.0
+                points.Push([DKX_LCubic(start[0], control1[0], control2[0], finish[0], t), DKX_LCubic(start[1], control1[1], control2[1], finish[1], t)])
+            end for
+        end for
+    else
+        position = DKX_LValue(DKL_Get(shape, "p"), frame, [0, 0])
+        size = DKX_LValue(DKL_Get(shape, "s"), frame, [0, 0])
+        if kind = "el"
+            points = DKX_LEllipse(position[0], position[1], size[0] / 2.0, size[1] / 2.0)
+        else if kind = "rc"
+            radius = DKL_Clamp(DKX_LValue(DKL_Get(shape, "r"), frame, 0), 0, DKL_Min(Abs(size[0]), Abs(size[1])) / 2.0)
+            x = position[0] - size[0] / 2.0
+            y = position[1] - size[1] / 2.0
+            corners = [[x + radius, y + radius], [x + size[0] - radius, y + radius], [x + size[0] - radius, y + size[1] - radius], [x + radius, y + size[1] - radius]]
+            for corner = 0 to 3
+                for stepIndex = 0 to 6
+                    angle = (180 + corner * 90 + stepIndex * 15) * 3.14159265358979 / 180.0
+                    points.Push([corners[corner][0] + Cos(angle) * radius, corners[corner][1] + Sin(angle) * radius])
+                end for
+            end for
+        end if
+    end if
+    distinct = []
+    for each point in points
+        if distinct.Count() = 0
+            distinct.Push(point)
+        else
+            prior = distinct[distinct.Count() - 1]
+            if point[0] <> prior[0] or point[1] <> prior[1] then distinct.Push(point)
+        end if
+    end for
+    points = distinct
+    if closed and points.Count() > 1
+        first = points[0]
+        last = points[points.Count() - 1]
+        if Abs(first[0] - last[0]) < 0.000001 and Abs(first[1] - last[1]) < 0.000001 then points.Pop()
+    end if
+    if DKX_LNumber(DKL_Get(shape, "d"), 1) = 3 then points.Reverse()
+    return { points: points, closed: closed }
+end function
+
+function DKX_LEllipse(cx as dynamic, cy as dynamic, rx as dynamic, ry as dynamic) as object
+    points = []
+    for i = 0 to 47
+        angle = i * 3.14159265358979 / 24.0
+        points.Push([cx + Cos(angle) * rx, cy + Sin(angle) * ry])
+    end for
+    return points
+end function
+
+function DKX_LMapContours(contours as object, matrix as object) as object
+    mapped = []
+    for each contour in contours
+        points = []
+        for each point in contour
+            points.Push(DKX_LPoint(matrix, point))
+        end for
+        mapped.Push(points)
+    end for
+    return mapped
+end function
+
+' Nonzero/even-odd scan conversion handles compound paths and holes. The viewport
+' and node budget bound both time and memory, even for hostile composition sizes.
+sub DKX_LFill(state as object, contours as object, color as integer, evenOdd as boolean)
+    if state.error <> invalid then return
+    if state.work = invalid then state.work = 0
+    minY = state.height
+    maxY = 0.0
+    for each points in contours
+        for each point in points
+            minY = DKL_Min(minY, point[1])
+            maxY = DKL_Max(maxY, point[1])
+        end for
+    end for
+    top = DKL_Max(0, Int(minY))
+    bottom = DKL_Min(state.height, Int(maxY + 1))
+    for y = top to bottom - 1
+        crossings = []
+        sample = y + 0.5
+        for each points in contours
+            for i = 0 to points.Count() - 1
+                state.work = state.work + 1
+                if state.work > 250000
+                    state.error = "Rasterized composition exceeds 250000-edge work budget"
+                    return
+                end if
+                start = points[i]
+                finish = points[(i + 1) mod points.Count()]
+                if (start[1] <= sample and finish[1] > sample) or (finish[1] <= sample and start[1] > sample)
+                    x = start[0] + (sample - start[1]) * (finish[0] - start[0]) / (finish[1] - start[1])
+                    winding = 1
+                    if finish[1] < start[1] then winding = -1
+                    at = crossings.Count()
+                    crossings.Push({ x: x, winding: winding })
+                    while at > 0 and crossings[at - 1].x > x
+                        crossings[at] = crossings[at - 1]
+                        at = at - 1
+                    end while
+                    crossings[at] = { x: x, winding: winding }
+                end if
+            end for
+        end for
+        winding = 0
+        previous = 0.0
+        for each crossing in crossings
+            inside = winding <> 0
+            if evenOdd then inside = (Abs(winding) mod 2) = 1
+            if inside
+                left = DKL_Max(0, previous)
+                rightEdge = DKL_Min(state.width, crossing.x)
+                if rightEdge > left
+                    if state.nodes >= 10000
+                        state.error = "Rasterized composition exceeds 10000-node budget"
+                        return
+                    end if
+                    DKV_Rect(state.layer, left, y, rightEdge - left, 1, color)
+                    state.nodes = state.nodes + 1
+                end if
+            end if
+            winding = winding + crossing.winding
+            previous = crossing.x
+        end for
+    end for
+end sub
+
+function DKX_LStroke(geometry as object, style as object, frame as dynamic) as object
+    contours = []
+    points = geometry.points
+    if points.Count() < 2 then return contours
+    halfWidth = DKX_LValue(DKL_Get(style, "w"), frame, 1) / 2.0
+    if halfWidth <= 0 then return contours
+    cap = DKX_LNumber(DKL_Get(style, "lc"), 1)
+    join = DKX_LNumber(DKL_Get(style, "lj"), 1)
+    limit = DKX_LNumber(DKL_Get(style, "ml"), 4)
+    segments = points.Count() - 1
+    if geometry.closed then segments = segments + 1
+    normals = []
+    directions = []
+    for i = 0 to segments - 1
+        start = points[i]
+        finish = points[(i + 1) mod points.Count()]
+        dx = finish[0] - start[0]
+        dy = finish[1] - start[1]
+        length = Sqr(dx * dx + dy * dy)
+        if length > 0.000001
+            dx = dx / length
+            dy = dy / length
+            n = [-dy * halfWidth, dx * halfWidth]
+            extensionStart = 0.0
+            extensionEnd = 0.0
+            if not geometry.closed and cap = 3
+                if i = 0 then extensionStart = halfWidth
+                if i = segments - 1 then extensionEnd = halfWidth
+            end if
+            a = [start[0] - dx * extensionStart, start[1] - dy * extensionStart]
+            b = [finish[0] + dx * extensionEnd, finish[1] + dy * extensionEnd]
+            contours.Push([[a[0] + n[0], a[1] + n[1]], [a[0] - n[0], a[1] - n[1]], [b[0] - n[0], b[1] - n[1]], [b[0] + n[0], b[1] + n[1]]])
+            normals.Push(n)
+            directions.Push([dx, dy])
+        else
+            normals.Push([0, 0])
+            directions.Push([0, 0])
+        end if
+    end for
+    first = 1
+    last = points.Count() - 2
+    if geometry.closed
+        first = 0
+        last = points.Count() - 1
+    else if cap = 2
+        contours.Push(DKX_LEllipse(points[0][0], points[0][1], halfWidth, halfWidth))
+        contours.Push(DKX_LEllipse(points[last + 1][0], points[last + 1][1], halfWidth, halfWidth))
+    end if
+    for i = first to last
+        center = points[i]
+        if join = 2
+            contours.Push(DKX_LEllipse(center[0], center[1], halfWidth, halfWidth))
+        else
+            before = (i - 1 + segments) mod segments
+            after = i mod segments
+            n1 = normals[before]
+            n2 = normals[after]
+            d1 = directions[before]
+            d2 = directions[after]
+            cross = d1[0] * d2[1] - d1[1] * d2[0]
+            if Abs(cross) > 0.000001
+                side = -1.0
+                if cross < 0 then side = 1.0
+                a = [center[0] + n1[0] * side, center[1] + n1[1] * side]
+                b = [center[0] + n2[0] * side, center[1] + n2[1] * side]
+                outline = [center, a]
+                denominator = 1 + d1[0] * d2[0] + d1[1] * d2[1]
+                if join = 1 and denominator > 0.000001
+                    mx = (n1[0] + n2[0]) * side / denominator
+                    my = (n1[1] + n2[1]) * side / denominator
+                    if mx * mx + my * my <= halfWidth * halfWidth * limit * limit then outline.Push([center[0] + mx, center[1] + my])
+                end if
+                outline.Push(b)
+                if side > 0 then outline.Reverse()
+                contours.Push(outline)
+            end if
+        end if
+    end for
+    return contours
+end function
+
+function DKX_LPaintColor(style as object, frame as dynamic, opacity as dynamic) as integer
+    channels = DKX_LValue(DKL_Get(style, "c"), frame, [0, 0, 0, 1])
+    alpha = 1.0
+    if channels.Count() > 3 then alpha = channels[3]
+    alpha = alpha * opacity * DKX_LValue(DKL_Get(style, "o"), frame, 100) / 100.0
+    return DKL_PackColor(DKL_Round(DKL_Clamp(channels[0], 0, 1) * 255), DKL_Round(DKL_Clamp(channels[1], 0, 1) * 255), DKL_Round(DKL_Clamp(channels[2], 0, 1) * 255), DKL_Round(DKL_Clamp(alpha, 0, 1) * 255))
+end function
+
+sub DKX_LDrawShapes(state as object, shapes as object, frame as dynamic, matrix as object, opacity as dynamic)
+    if state.error <> invalid then return
+    for each shape in shapes
+        if DKL_StrField(shape, "ty") = "tr"
+            matrix = DKX_LMultiply(matrix, DKX_LTransform(shape, frame))
+            opacity = opacity * DKX_LValue(DKL_Get(shape, "o"), frame, 100) / 100.0
+        end if
+    end for
+    if opacity <= 0 then return
+    parentLayer = state.layer
+    if opacity < 1
+        group = DKV_NewNode("Group", { opacity: opacity })
+        parentLayer.appendChild(group)
+        state.layer = group
+        opacity = 1.0
+    end if
+    geometries = []
+    for each shape in shapes
+        if not DKL_BoolField(shape, "hd", false)
+            kind = DKL_StrField(shape, "ty")
+            if kind = "gr"
+                DKX_LDrawShapes(state, DKL_Arr(DKL_Get(shape, "it")), frame, matrix, opacity)
+            else if kind = "sh" or kind = "rc" or kind = "el"
+                geometries.Push(DKX_LGeometry(shape, frame))
+            else if kind = "fl" or kind = "st"
+                contours = []
+                for each geometry in geometries
+                    if kind = "fl"
+                        contours.Push(geometry.points)
+                    else
+                        for each contour in DKX_LStroke(geometry, shape, frame)
+                            contours.Push(contour)
+                        end for
+                        state.layer = parentLayer
+                    end if
+                end for
+                DKX_LFill(state, DKX_LMapContours(contours, matrix), DKX_LPaintColor(shape, frame, opacity), DKX_LNumber(DKL_Get(shape, "r"), 1) = 2)
+            end if
+        end if
+    end for
+end sub
+
+function DKX_LViewport(r as object, rec as object, data as object) as object
+    width = rec.w
+    height = rec.h
+    x = 0.0
+    y = 0.0
+    if rec.layout <> invalid
+        width = rec.layout.contentW
+        height = rec.layout.contentH
+        x = rec.layout.paddings.left
+        y = rec.layout.paddings.top
+    end if
+    sx = width / data.w
+    sy = height / data.h
+    scale = DKL_StrField(rec.div, "scale", "fill")
+    factor = DKL_Max(sx, sy)
+    if scale = "fit" then factor = DKL_Min(sx, sy)
+    if scale = "no_scale" then factor = DKX_LNumber(DKL_Get(r.options, "scale"), 1)
+    horizontal = DKV_HorizAlign(r, DKL_Get(rec.div, "content_alignment_horizontal", "center"))
+    vertical = DKL_StrField(rec.div, "content_alignment_vertical", "center")
+    offsetX = (width - data.w * factor) / 2.0
+    offsetY = (height - data.h * factor) / 2.0
+    if horizontal = "left" then offsetX = 0
+    if horizontal = "right" then offsetX = width - data.w * factor
+    if vertical = "top" then offsetY = 0
+    if vertical = "bottom" then offsetY = height - data.h * factor
+    return [factor, 0, 0, factor, x + offsetX, y + offsetY]
+end function
+
+sub DKX_LDraw(r as object, rec as object)
+    try
+        DKX_LDrawChecked(r, rec)
+    catch e
+        DKX_Unsupported(r, rec.path, "lottie", "Malformed animated geometry: " + e.message)
+        DKX_LDetach(rec)
+    end try
+end sub
+
+sub DKX_LDrawChecked(r as object, rec as object)
+    state = rec.dkxLottie
+    if state = invalid then return
+    state.layer = state.rootLayer
+    DKV_ClearGroup(state.layer)
+    state.nodes = 0
+    state.work = 0
+    state.width = rec.w
+    state.height = rec.h
+    state.layer.clippingRect = [0, 0, rec.w, rec.h]
+    viewport = DKX_LViewport(r, rec, state.data)
+    DKX_LDrawLayers(r, state, state.data.layers, state.frame, viewport, 0, "")
+    if state.error <> invalid
+        DKX_Unsupported(r, rec.path, "lottie", state.error)
+        DKX_LDetach(rec)
+    end if
+end sub
+
+sub DKX_LDetach(rec as object)
+    rec.dkxLottieRequestUrl = invalid
+    if rec.dkxLottie = invalid then return
+    layer = rec.dkxLottie.rootLayer
+    if layer.getParent() <> invalid then layer.getParent().removeChild(layer)
+    for each uri in rec.dkxLottie.generatedUris
+        DeleteFile(uri)
+    end for
+    if rec.content <> invalid then rec.content.visible = true
+    rec.dkxLottie = invalid
+end sub
+
+sub DKX_LSync(r as object, rec as object, extension as object)
+    params = DKX_Params(r, extension, rec.path)
+    data = DKL_Get(params, "lottie_json")
+    url = DKL_StrField(params, "lottie_url")
+    signature = FormatJson([data, url])
+    if signature <> rec.dkxLottieSource
+        DKX_LDetach(rec)
+        rec.dkxLottieSource = signature
+        if data = invalid and url <> ""
+            rec.dkxLottieRequestUrl = url
+            cached = DKX_LJson(r, url, rec.path)
+            if cached.status = "loading" then return
+            if cached.status = "error"
+                DKX_Unsupported(r, rec.path, "lottie", cached.error)
+                return
+            end if
+            data = cached.data
+        end if
+        decoded = DKX_LDecode(data)
+        if decoded.errors.Count() > 0
+            for each reason in decoded.errors
+                DKX_Unsupported(r, rec.path, "lottie", reason)
+            end for
+            return
+        end if
+        r.dkxLottieSerial = DKX_LNumber(r.dkxLottieSerial) + 1
+        rec.dkxLottie = {
+            data: data, layer: DKV_NewNode("Group"), frame: data.ip, elapsed: 0.0
+            action: "", finished: false, isPlaying: DKL_BoolField(params, "is_playing", true), params: params
+            sourceUrl: url, uid: rec.uid + "_" + r.dkxLottieSerial.ToStr(), assetUris: DKV_Dict(), imageNodes: DKV_Dict(), generatedUris: []
+        }
+        rec.dkxLottie.rootLayer = rec.dkxLottie.layer
+        rec.group.insertChild(rec.dkxLottie.layer, DKL_Min(2, rec.group.getChildCount()))
+        if rec.content <> invalid then rec.content.visible = false
+    end if
+    state = rec.dkxLottie
+    if state = invalid then return
+    playing = DKL_BoolField(params, "is_playing", true)
+    if playing and not state.isPlaying and state.finished and state.action = ""
+        state.elapsed = 0.0
+        state.frame = state.data.ip
+        state.finished = false
+    end if
+    state.isPlaying = playing
+    state.params = params
+    DKX_LDraw(r, rec)
+end sub
+
+sub DKX_LTick(r as object, rec as object, elapsed as dynamic)
+    state = rec.dkxLottie
+    if state = invalid then return
+    if not r.options.animations or not rec.group.visible or state.finished then return
+    if state.action = "stop" or (state.action = "" and not state.isPlaying) then return
+    state.elapsed = state.elapsed + elapsed
+    data = state.data
+    span = data.op - data.ip
+    distance = state.elapsed * data.fr
+    cycle = Int(distance / span)
+    repeats = DKX_LNumber(DKL_Get(state.params, "repeat_count"), 0)
+    reverse = DKL_StrField(state.params, "repeat_mode", "restart") = "reverse"
+    if repeats >= 0 and cycle >= Int(repeats) + 1
+        cycle = Int(repeats)
+        state.finished = true
+        fraction = 1.0
+    else
+        fraction = (distance - cycle * span) / span
+    end if
+    if reverse and cycle mod 2 = 1 then fraction = 1 - fraction
+    state.frame = data.ip + DKL_Min(fraction, 0.9999999) * span
+    DKX_LDraw(r, rec)
+end sub
+
+function DKX_LAction(r as object, action as object, path as string) as boolean
+    targetPath = DKL_StrField(action, "__target_path")
+    rec = invalid
+    if targetPath <> "" then rec = r.nodes[targetPath]
+    if rec = invalid then rec = DKV_FindById(r, DKL_Get(action, "div_id"))
+    if rec = invalid then return false
+    if rec.dkxLottie = invalid then return false
+    payload = DKL_Get(action, "payload", {})
+    if r.host <> invalid and DKV_HasFn(r.host, "evaluateExtension") then payload = r.host.evaluateExtension(payload, rec.path)
+    command = DKL_StrField(payload, "type")
+    if command <> "start" and command <> "stop" then return false
+    state = rec.dkxLottie
+    state.action = command
+    state.elapsed = 0.0
+    state.frame = state.data.ip
+    state.finished = false
+    DKX_LDraw(r, rec)
+    return true
+end function

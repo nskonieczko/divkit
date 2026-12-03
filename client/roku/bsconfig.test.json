@@ -1,0 +1,31 @@
+{
+  "rootDir": "src",
+  "files": [
+    "manifest",
+    "source/**/*",
+    { "src": "components/divkit/render/DKV*.bs", "dest": "source/tests/render/dkv" },
+    { "src": "components/divkit/render/DKX*.bs", "dest": "source/tests/render/dkx" },
+    "components/divkit/host/DKVGifTask.xml",
+    "components/divkit/host/DKVGifTask.bs",
+    "components/divkit/render/DKVGifDecoder.bs",
+    "components/divkit/render/DKVPixel*.bs",
+    "components/divkit/render/DKXShimmer*.bs",
+    "components/divkit/host/DKVVisualTask.*",
+    "components/divkit/host/DKVNinePatchTask.*"
+  ],
+  "stagingDir": "build/unit",
+  "retainStagingDir": true,
+  "createPackage": false,
+  "plugins": [
+    "rooibos-roku"
+  ],
+  "rooibos": {
+    "catchCrashes": true,
+    "failFast": false,
+    "keepAppOpen": false,
+    "reporters": [
+      "console"
+    ],
+    "testsFilePattern": "**/*.spec.bs"
+  }
+}

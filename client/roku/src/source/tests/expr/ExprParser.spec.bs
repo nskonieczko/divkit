@@ -1,0 +1,95 @@
+namespace tests
+    @suite("Expressions: parser and operators")
+    class ExprParserTests extends rooibos.BaseTestSuite
+
+        @describe("literals and templates")
+
+        @it("evaluates literals")
+        @params("1", "integer:1")
+        @params("1.5", "number:1.5")
+        @params("1e3", "number:1000.0")
+        @params("true", "boolean:true")
+        @params("'abc'", "string:abc")
+        @params("9223372036854775807", "integer:9223372036854775807")
+        function _(expr, expected)
+            m.assertEqual(DKET_Str(expr), expected)
+        end function
+
+        @it("returns plain strings without expressions as strings")
+        function _()
+            r = DKE_EvalString("hello", DKET_Context()).result
+            m.assertEqual(r.t, "string")
+            m.assertEqual(r.v, "hello")
+        end function
+
+        @it("interpolates templates")
+        function _()
+            r = DKE_EvalString("a @{1 + 2} b @{'x'}", DKET_Context()).result
+            m.assertEqual(r.v, "a 3 b x")
+        end function
+
+        @it("supports nested templates in strings")
+        function _()
+            m.assertEqual(DKET_Str("'x @{1 + 1} y'"), "string:x 2 y")
+        end function
+
+        @it("unescapes strings")
+        function _()
+            m.assertEqual(DKET_Str("'a\'b'"), "string:a'b")
+            m.assertEqual(DKET_Str("'\@{'"), "string:@{")
+        end function
+
+        @describe("precedence")
+
+        @it("applies operator precedence and associativity")
+        @params("1 + 2 * 3", "integer:7")
+        @params("(1 + 2) * 3", "integer:9")
+        @params("10 - 4 - 3", "integer:3")
+        @params("7 / 2", "integer:3")
+        @params("-7 % 3", "integer:-1")
+        @params("7.0 / 2", "number:3.5")
+        @params("1 < 2 && 2 < 3", "boolean:true")
+        @params("true || false && false", "boolean:true")
+        @params("!true == false", "boolean:true")
+        @params("1 == 1 ? 'a' : 'b'", "string:a")
+        @params("false ? 1 : true ? 2 : 3", "integer:2")
+        @params("-(-2)", "integer:2")
+        @params("'a' + 'b'", "string:ab")
+        @params("1 / 0 !: 5", "integer:5")
+        function _(expr, expected)
+            m.assertEqual(DKET_Str(expr), expected)
+        end function
+
+        @it("short-circuits logical operators")
+        function _()
+            m.assertEqual(DKET_Str("false && 1 / 0 == 1"), "boolean:false")
+            m.assertEqual(DKET_Str("true || 1 / 0 == 1"), "boolean:true")
+        end function
+
+        @describe("errors")
+
+        @it("reports tokenizer and syntax errors")
+        function _()
+            m.assertEqual(DKET_Str("'abc"), "error: Error tokenizing '@{'abc}'.")
+            m.assertEqual(DKET_Str("'\x'"), "error: Incorrect string escape")
+        end function
+
+        @it("reports arithmetic errors")
+        function _()
+            m.assertEqual(DKET_Str("1 / 0"), "error: Failed to evaluate [1 / 0]. Division by zero is not supported.")
+            m.assertEqual(DKET_Str("9223372036854775807 + 1"), "error: Failed to evaluate [9223372036854775807 + 1]. Integer overflow.")
+        end function
+
+        @it("reports missing variables")
+        function _()
+            m.assertEqual(DKET_Str("x + 1"), "error: Variable 'x' is missing.")
+        end function
+
+        @it("caches parsed ASTs")
+        function _()
+            a = DKE_Parse("@{1 + 2}")
+            b = DKE_Parse("@{1 + 2}")
+            m.assertTrue(DKE_SameRef(a, b))
+        end function
+    end class
+end namespace

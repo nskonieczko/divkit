@@ -1,0 +1,14 @@
+{
+  "rootDir": "../../src",
+  "files": [
+    "manifest",
+    "source/divkit/**/*",
+    "components/divkit/**/*",
+    { "src": "source/tests/render/fixtures/gif/loop-finite.gif", "dest": "fixtures/loop-finite.gif" },
+    { "src": "../test-runners/network/source/**/*", "dest": "source" },
+    { "src": "../test-runners/network/components/**/*", "dest": "components/network" }
+  ],
+  "stagingDir": "../../build/network",
+  "retainStagingDir": true,
+  "createPackage": false
+}

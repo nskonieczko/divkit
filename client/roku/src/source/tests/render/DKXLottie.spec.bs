@@ -1,0 +1,212 @@
+namespace tests
+    @suite("Bundled Lottie subset")
+    class DKXLottieTests extends rooibos.BaseTestSuite
+        private r
+        private host
+        private rec
+
+        protected override function beforeEach()
+            m.host = DKXT_Host()
+            m.r = DKV_Create(CreateObject("roSGNode", "Group"), m.host, { scale: 1, animations: true, loadImages: false })
+        end function
+
+        protected override function afterEach()
+            for each path in m.r.nodes
+                DKX_Detach(m.r, m.r.nodes[path])
+            end for
+            DKV_Destroy(m.r)
+        end function
+
+        @describe("Real composition decoding, rasterization and playback")
+        @it("decodes 2D shapes and rejects masks modifiers assets expressions and malformed paths")
+        function validatesComposition()
+            data = DKXLT_Composition()
+            m.assertEqual(DKX_LDecode(data).errors, [])
+            data.layers[0].masksProperties = [{}]
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+            data.layers[0].Delete("masksProperties")
+            data.layers[0].shapes.Push({ ty: "tm" })
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+            data.layers[0].shapes.Pop()
+            data.assets = [{ id: "image_0", p: "image.png" }]
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+            data.Delete("assets")
+            data.layers[0].ks.p.x = "time*2"
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+            data.layers[0].ks.p.Delete("x")
+            data.layers[0].shapes.Push({ ty: "sh", ks: { k: { v: [[0, 0]], i: [], o: [], c: true } } })
+            m.assertTrue(DKX_LDecode(data).errors.Count() > 0)
+        end function
+
+        @it("evaluates held scalar frames terminal values temporal easing and spatial Beziers")
+        function evaluatesKeyframes()
+            scalar = { a: 1, k: [{ t: 0, s: [0], e: [100] }, { t: 10 }] }
+            m.assertEqual(Int(DKX_LValue(scalar, 5, 0)), 50)
+            m.assertEqual(Int(DKX_LValue(scalar, 10, 0)), 100)
+            scalar.k[0].h = 1
+            m.assertEqual(Int(DKX_LValue(scalar, 5, 0)), 0)
+            scalar.k[0].h = 0
+            scalar.k[0].o = { x: [0.42], y: [0] }
+            scalar.k[0].i = { x: [1], y: [1] }
+            m.assertTrue(DKX_LValue(scalar, 5, 0) < 40)
+            position = { a: 1, k: [{ t: 0, s: [0, 0], e: [10, 0], to: [0, 10], ti: [0, 10] }, { t: 10, s: [10, 0] }] }
+            point = DKX_LValue(position, 5, [0, 0])
+            m.assertTrue(Abs(point[0] - 5) < 0.001)
+            m.assertTrue(point[1] > 7)
+        end function
+
+        @it("applies anchors scale rotation and parent layer transforms")
+        function affineTransforms()
+            transform = { p: { k: [10, 20] }, a: { k: [2, 0] }, s: { k: [200, 100] }, r: { k: 90 } }
+            point = DKX_LPoint(DKX_LTransform(transform, 0), [3, 0])
+            m.assertTrue(Abs(point[0] - 10) < 0.001)
+            m.assertTrue(Abs(point[1] - 22) < 0.001)
+            parent = { ind: 1, ty: 3, ks: { p: { k: [10, 0] } } }
+            parent.ks.o = { k: 25 }
+            child = { ind: 2, parent: 1, ty: 4, ks: { p: { k: [20, 0] } } }
+            inherited = DKX_LLayerTransform([parent, child], child, 0)
+            m.assertTrue(Abs(inherited.matrix[4] - 30) < 0.001)
+            m.assertTrue(Abs(inherited.opacity - 1) < 0.001)
+        end function
+
+        @it("interpolates matching animated path topology rather than swapping endpoint paths")
+        function morphsPaths()
+            first = { v: [[0, 0], [10, 0]], i: [[0, 0], [0, 0]], o: [[0, 0], [0, 0]], c: false }
+            last = { v: [[0, 10], [20, 10]], i: [[0, 0], [0, 0]], o: [[0, 0], [0, 0]], c: false }
+            property = { a: 1, k: [{ t: 0, s: [first], e: [last] }, { t: 10, s: [last] }] }
+            middle = DKX_LValue(property, 5, invalid)
+            m.assertTrue(Abs(middle.v[0][1] - 5) < 0.001)
+            m.assertTrue(Abs(middle.v[1][0] - 15) < 0.001)
+        end function
+
+        @it("composites whole-layer opacity once and renders solid layers")
+        function solidLayerOpacity()
+            data = { v: "5.7.4", w: 100, h: 40, fr: 30, ip: 0, op: 30, layers: [{ ty: 1, sw: 10, sh: 10, sc: "#FF0000", ks: { o: { k: 50 } } }] }
+            m.rec = DKXLT_Record(data, {})
+            m.r.nodes["0"] = m.rec
+            DKX_Sync(m.r, m.rec)
+            group = m.rec.dkxLottie.layer.getChild(0)
+            m.assertTrue(Abs(group.opacity - 0.5) < 0.001)
+            m.assertTrue(group.getChildCount() > 0)
+            m.assertEqual(group.getChild(0).color, &hFF0000FF)
+        end function
+
+        @it("renders and advances real shape pixels then consumes valid start and stop actions")
+        function shapePlayback()
+            m.rec = DKXLT_Record(DKXLT_Composition(), {})
+            m.r.nodes["0"] = m.rec
+            DKX_Sync(m.r, m.rec)
+            m.assertNotInvalid(m.rec.dkxLottie)
+            state = m.rec.dkxLottie
+            m.assertTrue(state.layer.getChildCount() > 0)
+            first = state.layer.getChild(0).translation[0]
+            firstColor = state.layer.getChild(0).color
+            DKX_Tick(m.r, 0.5)
+            m.assertTrue(state.layer.getChild(0).translation[0] > first + 19)
+            m.assertNotEqual(state.layer.getChild(0).color, firstColor)
+            stopAction = { type: "extension_action", extension_id: "lottie", div_id: "animation", payload: { type: "stop" } }
+            m.assertTrue(DKX_HandleAction(m.r, stopAction, "0"))
+            m.assertTrue(Abs(state.frame) < 0.001)
+            DKX_Tick(m.r, 1)
+            m.assertTrue(Abs(state.frame) < 0.001)
+            stopAction.payload.type = "start"
+            m.assertTrue(DKX_HandleAction(m.r, stopAction, "0"))
+            DKX_Tick(m.r, 0.25)
+            m.assertTrue(Abs(state.frame - 7.5) < 0.001)
+            stopAction.payload.type = "seek"
+            m.assertFalse(DKX_HandleAction(m.r, stopAction, "0"))
+        end function
+
+        @it("preserves paused frames across parameter updates and reverse repeats finish")
+        function pauseAndRepeat()
+            m.rec = DKXLT_Record(DKXLT_Composition(), { repeat_count: 1, repeat_mode: "reverse" })
+            m.r.nodes["0"] = m.rec
+            DKX_Sync(m.r, m.rec)
+            DKX_Tick(m.r, 0.25)
+            m.rec.div.extensions[0].params.is_playing = false
+            DKX_Sync(m.r, m.rec)
+            DKX_Tick(m.r, 0.5)
+            m.assertTrue(Abs(m.rec.dkxLottie.frame - 7.5) < 0.001)
+            m.rec.div.extensions[0].params.is_playing = true
+            DKX_Sync(m.r, m.rec)
+            DKX_Tick(m.r, 1)
+            m.assertTrue(Abs(m.rec.dkxLottie.frame - 22.5) < 0.001)
+            DKX_Tick(m.r, 0.75)
+            m.assertTrue(m.rec.dkxLottie.finished)
+            m.assertTrue(Abs(m.rec.dkxLottie.frame) < 0.001)
+            DKX_Tick(m.r, 1)
+            m.assertTrue(Abs(m.rec.dkxLottie.frame) < 0.001)
+        end function
+
+        @it("tessellates actual cubic path tangents and renders stroked contours")
+        function pathsAndStrokes()
+            path = { v: [[0, 0], [20, 0]], i: [[0, 0], [0, 20]], o: [[0, 20], [0, 0]], c: false }
+            geometry = DKX_LGeometry({ ty: "sh", ks: { k: path } }, 0)
+            m.assertEqual(geometry.points.Count(), 13)
+            m.assertTrue(geometry.points[6][1] > 14)
+            stroke = DKX_LStroke(geometry, { w: { k: 2 }, lc: 2, lj: 2 }, 0)
+            m.assertTrue(stroke.Count() > 12)
+            state = { layer: CreateObject("roSGNode", "Group"), width: 30, height: 30, nodes: 0 }
+            DKX_LFill(state, stroke, &hFF0000FF, false)
+            m.assertTrue(state.layer.getChildCount() > 0)
+            m.assertInvalid(state.error)
+        end function
+
+        @it("honors even-odd holes and clips raster work to the element viewport")
+        function compoundFill()
+            outer = [[-20, -20], [20, -20], [20, 20], [-20, 20]]
+            inner = [[5, 5], [15, 5], [15, 15], [5, 15]]
+            state = { layer: CreateObject("roSGNode", "Group"), width: 20, height: 20, nodes: 0 }
+            DKX_LFill(state, [outer, inner], &hFFFFFFFF, true)
+            for each node in state.layer.getChildren(-1, 0)
+                x = node.translation[0]
+                y = node.translation[1]
+                m.assertTrue(x >= 0 and x + node.width <= 20)
+                if y >= 5 and y < 15 then m.assertTrue(x + node.width <= 5 or x >= 15)
+            end for
+            m.assertTrue(state.layer.getChildCount() > 20)
+        end function
+
+        @it("rejects unsupported compositions before replacing fallback content and detaches cleanly")
+        function fallbackAndDetach()
+            data = DKXLT_Composition()
+            m.rec = DKXLT_Record(data, {})
+            m.rec.content = CreateObject("roSGNode", "Group")
+            m.r.nodes["0"] = m.rec
+            DKX_Sync(m.r, m.rec)
+            m.assertFalse(m.rec.content.visible)
+            layer = m.rec.dkxLottie.layer
+            DKX_Detach(m.r, m.rec)
+            m.assertTrue(m.rec.content.visible)
+            m.assertInvalid(layer.getParent())
+            data.layers[0].shapes.Push({ ty: "rp" })
+            DKX_Sync(m.r, m.rec)
+            m.assertInvalid(m.rec.dkxLottie)
+            m.assertTrue(m.rec.content.visible)
+            m.assertTrue(m.host.events.Count() > 0)
+        end function
+    end class
+end namespace
+
+function DKXLT_Composition() as object
+    return {
+        v: "5.7.4", w: 100, h: 40, fr: 30, ip: 0, op: 30
+        layers: [{
+            ty: 4, ind: 1, ip: 0, op: 30
+            ks: { p: { a: 1, k: [{ t: 0, s: [0, 0], e: [40, 0] }, { t: 30, s: [40, 0] }] } }
+            shapes: [
+                { ty: "rc", p: { k: [10, 10] }, s: { k: [10, 10] }, r: { k: 0 } }
+                { ty: "fl", c: { a: 1, k: [{ t: 0, s: [1, 0, 0, 1], e: [0, 0, 1, 1] }, { t: 30, s: [0, 0, 1, 1] }] }, o: { k: 100 } }
+            ]
+        }]
+    }
+end function
+
+function DKXLT_Record(data as object, params as object) as object
+    params.lottie_json = data
+    return {
+        uid: "lottie_test", path: "0", parentPath: "", type: "image", w: 100, h: 40, owner: "main", ext: {}
+        group: CreateObject("roSGNode", "Group")
+        div: { type: "image", id: "animation", extensions: [{ id: "lottie", params: params }] }
+    }
+end function

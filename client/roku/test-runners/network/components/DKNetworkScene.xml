@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKNetworkScene" extends="Scene">
+    <interface>
+        <field id="done" type="boolean" value="false" />
+    </interface>
+    <script type="text/brightscript" uri="DKNetworkScene.bs" />
+    <children>
+        <DivKitView id="view" />
+    </children>
+</component>

@@ -1,0 +1,273 @@
+namespace tests
+
+    @suite("DKV renderer")
+    class DKVRendererTests extends rooibos.BaseTestSuite
+
+        private host
+        private r
+
+        protected override function beforeEach()
+            m.host = DKRT_NewHost()
+            m.r = DKV_Create(CreateObject("roSGNode", "Group"), m.host, { animations: false, loadImages: false, disableMedia: true })
+        end function
+
+        protected override function afterEach()
+            DKV_Destroy(m.r)
+        end function
+
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+        @describe("colors")
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+        @it("converts DivKit ARGB strings to Roku RGBA integers")
+        function _()
+            m.assertEqual(DKV_Color("#FF0000"), &hFF0000FF)
+            m.assertEqual(DKV_Color("#80112233"), &h11223380)
+            m.assertEqual(DKV_Color("#F00"), &hFF0000FF)
+            m.assertEqual(DKV_ColorString("#80112233"), "#11223380")
+        end function
+
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+        @describe("render")
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+        @it("creates records for every visible div and skips gone ones")
+        function _()
+            DKV_Render(m.r, DKRT_Column([DKRT_Text("a", invalid), DKRT_Text("b", invalid), { type: "text", text: "c", visibility: "gone" }]))
+            st = DKV_Stats(m.r)
+            m.assertEqual(st.records, 3)
+            m.assertEqual(st.types.text, 2)
+        end function
+
+        @it("reuses SceneGraph nodes by path on re-render")
+        function _()
+            tree = DKRT_Column([DKRT_Text("a", invalid)])
+            DKV_Render(m.r, tree)
+            uid = m.r.nodes["0/0"].uid
+            DKV_Render(m.r, DKRT_Column([DKRT_Text("changed", invalid)]))
+            m.assertEqual(m.r.nodes["0/0"].uid, uid)
+        end function
+
+        @it("positions children using the layout engine")
+        function _()
+            DKV_Render(m.r, DKRT_Column([DKRT_Box(100, 50), DKRT_Box(100, 70)]))
+            second = m.r.nodes["0/1"]
+            m.assertEqual(second.y, 75)
+            m.assertEqual(second.h, 105)
+            m.assertEqual(Int(second.group.translation[1]), 75)
+        end function
+
+        @it("attaches extensions once and detaches removed bindings")
+        function _()
+            m.host.extensionEvents = []
+            m.host.onExtension = sub(kind as string, extension as object, node as object, div as object, path as string)
+                m.extensionEvents.Push(kind + ":" + extension.id)
+            end sub
+            tree = DKRT_Text("hello", invalid)
+            tree.extensions = [{ id: "test", params: { enabled: true } }]
+            DKV_Render(m.r, tree)
+            DKV_Render(m.r, tree)
+            m.assertEqual(m.host.extensionEvents, ["attach:test"])
+            DKV_Render(m.r, DKRT_Text("without", invalid))
+            m.assertEqual(m.host.extensionEvents, ["attach:test", "detach:test"])
+        end function
+
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+        @describe("focus and actions")
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+        @it("focuses the first actionable element and moves with the D-pad")
+        function _()
+            DKV_Render(m.r, DKRT_Column([DKRT_Text("a", "one"), DKRT_Text("b", "two")]))
+            m.assertEqual(m.r.focusables.Count(), 2)
+            m.assertEqual(m.r.focusPath, "0/0")
+            m.assertTrue(DKV_HandleKey(m.r, "down", true))
+            m.assertEqual(m.r.focusPath, "0/1")
+        end function
+
+        @it("fires tap actions on OK release")
+        function _()
+            DKV_Render(m.r, DKRT_Column([DKRT_Text("a", "one")]))
+            DKV_HandleKey(m.r, "OK", true)
+            m.assertEqual(m.host.calls.Count(), 0)
+            DKV_HandleKey(m.r, "OK", false)
+            m.assertEqual(m.host.calls.Count(), 1)
+            m.assertEqual(m.host.calls[0].kind, "tap")
+            m.assertEqual(m.host.calls[0].actions[0].log_id, "one")
+        end function
+
+        @it("honors next_focus_ids")
+        function _()
+            a = DKRT_Text("a", "one")
+            a.focus = { next_focus_ids: { down: "third" } }
+            c = DKRT_Text("c", "three")
+            c.id = "third"
+            DKV_Render(m.r, DKRT_Column([a, DKRT_Text("b", "two"), c]))
+            DKV_HandleKey(m.r, "down", true)
+            m.assertEqual(m.r.focusPath, "0/2")
+        end function
+
+        @it("focus_element and clear_focus view actions")
+        function _()
+            b = DKRT_Text("b", "two")
+            b.id = "second"
+            DKV_Render(m.r, DKRT_Column([DKRT_Text("a", "one"), b]))
+            m.assertTrue(DKV_ViewAction(m.r, "focus_element", { id: "second" }))
+            m.assertEqual(m.r.focusPath, "0/1")
+            DKV_ViewAction(m.r, "clear_focus")
+            m.assertInvalid(m.r.focusPath)
+        end function
+
+        @it("uses the runtime-resolved target path for duplicate scoped ids")
+        function _()
+            a = DKRT_Text("a", "one")
+            b = DKRT_Text("b", "two")
+            a.id = "same"
+            b.id = "same"
+            DKV_Render(m.r, DKRT_Column([a, b]))
+            m.assertTrue(DKV_ViewAction(m.r, "focus_element", { element_id: "same", __target_path: "0/1" }))
+            m.assertEqual(m.r.focusPath, "0/1")
+        end function
+
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+        @describe("inputs")
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+        @it("toggles a switch variable on OK")
+        function _()
+            m.host.vars["on"] = false
+            DKV_Render(m.r, DKRT_Column([{ type: "switch", is_on_variable: "on" }]))
+            DKV_HandleKey(m.r, "OK", true)
+            DKV_HandleKey(m.r, "OK", false)
+            m.assertEqual(m.host.vars["on"], true)
+        end function
+
+        @it("moves a slider value with left/right")
+        function _()
+            m.host.vars["v"] = 5
+            slider = {
+                type: "slider", min_value: 0, max_value: 10, thumb_value_variable: "v"
+                thumb_style: { type: "shape_drawable", color: "#FFFFFF", shape: { type: "circle" } }
+                track_active_style: { type: "shape_drawable", color: "#FF0000", shape: { type: "rounded_rectangle" } }
+                track_inactive_style: { type: "shape_drawable", color: "#888888", shape: { type: "rounded_rectangle" } }
+            }
+            DKV_Render(m.r, DKRT_Column([slider]))
+            m.assertEqual(m.r.focusPath, "0/0")
+            DKV_HandleKey(m.r, "right", true)
+            m.assertEqual(m.host.vars["v"], 6&)
+            DKV_HandleKey(m.r, "left", true)
+            DKV_HandleKey(m.r, "left", true)
+            m.assertEqual(m.host.vars["v"], 4&)
+        end function
+
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+        @describe("collections")
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+        @it("scrolls a gallery to an item with scroll_to")
+        function _()
+            items = []
+            for i = 0 to 9
+                items.Push(DKRT_Box(400, 100))
+            end for
+            DKV_Render(m.r, { type: "gallery", id: "g", items: items, item_spacing: 0 })
+            m.assertEqual(DKV_CurrentItem(m.r, m.r.nodes["0"]), 0)
+            m.assertTrue(DKV_ViewAction(m.r, "scroll_to", { id: "g", destination: { type: "index", value: 5 }, animated: false }))
+            m.assertTrue(DKV_ScrollOffset(m.r, m.r.nodes["0"]) > 0)
+            m.assertEqual(Int(m.r.nodes["0"].kids.translation[0]), Int(-DKV_ScrollOffset(m.r, m.r.nodes["0"])))
+        end function
+
+        @it("switches pager pages with set_current_item")
+        function _()
+            DKV_Render(m.r, { type: "pager", id: "p", items: [DKRT_Box(100, 100), DKRT_Box(100, 100), DKRT_Box(100, 100)], layout_mode: { type: "percentage", page_width: { value: 100 } } })
+            DKV_ViewAction(m.r, "set_current_item", { id: "p", item: 2, animated: false })
+            m.assertEqual(DKV_CurrentItem(m.r, m.r.nodes["0"]), 2)
+        end function
+
+        @it("selects tabs and renders only the selected page focusables")
+        function _()
+            tabs = { type: "tabs", id: "t", items: [{ title: "A", div: DKRT_Text("a", "one") }, { title: "B", div: DKRT_Text("b", "two") }] }
+            DKV_Render(m.r, tabs)
+            DKV_ViewAction(m.r, "set_current_item", { id: "t", item: 1, animated: false })
+            m.assertEqual(DKV_CurrentItem(m.r, m.r.nodes["0"]), 1)
+        end function
+
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+        @describe("tooltips, visibility and accessibility")
+        '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+        @it("shows and hides tooltips by id")
+        function _()
+            anchor = DKRT_Text("anchor", "one")
+            anchor.tooltips = [{ id: "tip", div: DKRT_Text("tooltip", invalid), position: "bottom", duration: 0 }]
+            DKV_Render(m.r, DKRT_Column([anchor]))
+            m.assertTrue(DKV_ViewAction(m.r, "show_tooltip", { id: "tip" }))
+            m.assertNotInvalid(m.r.tooltips["tip"])
+            m.assertTrue(m.r.overlay.getChildCount() > 0)
+            m.assertTrue(DKV_HandleKey(m.r, "back", true))
+            m.assertInvalid(m.r.tooltips["tip"])
+        end function
+
+        @it("fires visibility actions for visible elements")
+        function _()
+            t = DKRT_Text("seen", invalid)
+            t.visibility_actions = [{ log_id: "shown", visibility_duration: 0 }]
+            DKV_Render(m.r, DKRT_Column([t]))
+            m.assertEqual(m.host.calls.Count(), 1)
+            m.assertEqual(m.host.calls[0].kind, "visibility")
+        end function
+
+        @it("fires disappear actions when an element is removed")
+        function _()
+            t = DKRT_Text("seen", invalid)
+            t.disappear_actions = [{ log_id: "gone", visibility_duration: 0 }]
+            DKV_Render(m.r, DKRT_Column([t]))
+            DKV_Render(m.r, DKRT_Column([]))
+            m.assertEqual(m.host.calls.Count(), 1)
+            m.assertEqual(m.host.calls[0].kind, "disappear")
+        end function
+
+        @it("builds an accessibility tree")
+        function _()
+            img = { type: "image", image_url: "https://example.com/a.png", width: { type: "fixed", value: 10 }, height: { type: "fixed", value: 10 }, accessibility: { description: "Logo" } }
+            DKV_Render(m.r, DKRT_Column([DKRT_Text("Hello", invalid), img]))
+            tree = DKV_AccessibilityTree(m.r)
+            m.assertEqual(tree.Count(), 2)
+            m.assertEqual(tree[0].text, "Hello")
+            m.assertEqual(tree[1].role, "image")
+            m.assertEqual(tree[1].text, "Logo")
+        end function
+
+    end class
+
+end namespace
+
+function DKRT_NewHost() as object
+    return { calls: [], vars: {}, onActions: DKRT_OnActions, setVariable: DKRT_SetVariable, getVariable: DKRT_GetVariable }
+end function
+
+sub DKRT_OnActions(actions as object, path as string, kind as string)
+    m.calls.Push({ actions: actions, path: path, kind: kind })
+end sub
+
+sub DKRT_SetVariable(name as string, value as dynamic)
+    m.vars[name] = value
+end sub
+
+function DKRT_GetVariable(name as string) as dynamic
+    return m.vars[name]
+end function
+
+function DKRT_Column(items as object) as object
+    return { type: "container", orientation: "vertical", items: items }
+end function
+
+function DKRT_Text(text as string, logId as dynamic) as object
+    t = { type: "text", text: text }
+    if logId <> invalid then t.actions = [{ log_id: logId, url: "div-action://" + logId }]
+    return t
+end function
+
+function DKRT_Box(w as integer, h as integer) as object
+    return { type: "separator", width: { type: "fixed", value: w }, height: { type: "fixed", value: h } }
+end function

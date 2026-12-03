@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKVisualHost" extends="DivKitView">
+    <interface><function name="visualState" /></interface>
+    <script type="text/brightscript" uri="DKVisualHost.bs" />
+</component>

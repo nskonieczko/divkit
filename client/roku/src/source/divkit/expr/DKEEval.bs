@@ -1,0 +1,391 @@
+' Expression evaluator and public API (port of web expressions/eval.ts).
+
+' ---------------------------------------------------------------- public API
+
+function DKE_NewContext() as object
+    return {
+        getVariable: function(name as string) as dynamic
+            return invalid
+        end function,
+        customFunctions: invalid,
+        store: invalid,
+        weekStartDay: 0
+    }
+end function
+
+' Parses a JSON string value that may contain @{...}. Throws { message } on a syntax error.
+function DKE_Parse(text as string) as object
+    return DKE_ParseCached(text)
+end function
+
+function DKE_HasExpression(text as dynamic) as boolean
+    if not DK_IsString(text) then return false
+    return text.Instr("@{") >= 0
+end function
+
+function DKE_Evaluate(ast as object, ctx as object) as object
+    ec = DKE_MakeEvalContext(ctx)
+    return DKE_EvaluateWith(ec, ast)
+end function
+
+function DKE_EvalString(text as string, ctx as object) as object
+    try
+        ast = DKE_ParseCached(text)
+    catch e
+        return { result: { t: "error", v: DKE_ErrMessage(e) }, warnings: [] }
+    end try
+    return DKE_Evaluate(ast, ctx)
+end function
+
+function DKE_MakeEvalContext(ctx as object) as object
+    if ctx = invalid then ctx = DKE_NewContext()
+    wsd = ctx.weekStartDay
+    if wsd = invalid then wsd = 0
+    return {
+        user: ctx,
+        vars: invalid,
+        custom: ctx.customFunctions,
+        store: ctx.store,
+        weekStartDay: wsd,
+        warnings: []
+    }
+end function
+
+function DKE_EvaluateWith(ec as object, ast as object) as object
+    try
+        result = DKE_EvalAny(ec, ast)
+        return { result: result, warnings: ec.warnings }
+    catch e
+        return { result: { t: "error", v: DKE_ErrMessage(e) }, warnings: [] }
+    end try
+end function
+
+function DKE_ErrMessage(e as dynamic) as string
+    if type(e) = "roAssociativeArray" and DK_IsString(e.message) then return e.message
+    if DK_IsString(e) then return e
+    return "Unknown error"
+end function
+
+function DKE_IsFuncErr(e as dynamic) as boolean
+    if type(e) <> "roAssociativeArray" then return false
+    return DK_IsBool(e.isFuncError) and e.isFuncError
+end function
+
+' ---------------------------------------------------------------- evaluation
+
+function DKE_EvalAny(ec as object, node as object) as object
+    k = node.k
+    if k = "str" then return { t: "string", v: node.v }
+    if k = "int" then return { t: "integer", v: node.v }
+    if k = "num" then return { t: "number", v: node.v }
+    if k = "bool" then return { t: "boolean", v: node.v }
+    if k = "var" then return DKE_EvalVariable(ec, node)
+    if k = "tpl" then return DKE_EvalTemplate(ec, node)
+    if k = "call" then return DKE_EvalCall(ec, node)
+    if k = "meth" then return DKE_EvalMethod(ec, node)
+    if k = "bin" then return DKE_EvalBinary(ec, node)
+    if k = "log" then return DKE_EvalLogical(ec, node)
+    if k = "un" then return DKE_EvalUnary(ec, node)
+    if k = "cond" then return DKE_EvalConditional(ec, node)
+    if k = "try"
+        try
+            return DKE_EvalAny(ec, node.test)
+        catch e
+            return DKE_EvalAny(ec, node.alt)
+        end try
+    end if
+    throw DKE_Error("Unsupported expression")
+end function
+
+function DKE_EvalVariable(ec as object, node as object) as object
+    name = node.name
+    if ec.custom <> invalid
+        list = ec.custom[name]
+        if list <> invalid then return { t: "function", v: list, name: name }
+    end if
+    if ec.vars <> invalid
+        v = ec.vars[name]
+    else
+        v = ec.user.getVariable(name)
+    end if
+    if v <> invalid then return v
+    throw DKE_Error("Variable '" + name + "' is missing.")
+end function
+
+function DKE_EvalTemplate(ec as object, node as object) as object
+    q = node.quasis
+    if not node.quoted and q.Count() = 2 and q[0] = "" and q[1] = ""
+        return DKE_EvalAny(ec, node.exprs[0])
+    end if
+    res = ""
+    for i = 0 to node.exprs.Count() - 1
+        res = res + q[i] + DKE_ValToString(DKE_EvalAny(ec, node.exprs[i]), true)
+    end for
+    res = res + q[q.Count() - 1]
+    return { t: "string", v: res }
+end function
+
+function DKE_EvalUnary(ec as object, node as object) as object
+    val = DKE_ValToInternal(DKE_EvalAny(ec, node.arg))
+    op = node.op
+    if op = "!"
+        if val.t = "boolean" then return DKE_Bool(not val.v)
+        throw DKE_FuncError(op + DKE_ValToPreview(val), "A Boolean is expected after a unary not.")
+    end if
+    if val.t = "integer"
+        if op = "+" then return val
+        if val.v = DK_LongMin() then throw DKE_Error("Integer overflow.")
+        return { t: "integer", v: -val.v }
+    end if
+    if val.t = "number"
+        if op = "+" then return val
+        return { t: "number", v: -val.v }
+    end if
+    name = "minus"
+    if op = "+" then name = "plus"
+    throw DKE_FuncError(op + DKE_ValToPreview(val), "A Number is expected after a unary " + name + ".")
+end function
+
+function DKE_EvalConditional(ec as object, node as object) as object
+    test = DKE_ValToInternal(DKE_EvalAny(ec, node.test))
+    if test.t = "boolean"
+        if test.v then return DKE_EvalAny(ec, node.a)
+        return DKE_EvalAny(ec, node.b)
+    end if
+    a = DKE_ValToPreview(DKE_EvalAny(ec, node.a))
+    b = DKE_ValToPreview(DKE_EvalAny(ec, node.b))
+    throw DKE_FuncError(DKE_ValToPreview(test) + " ? " + a + " : " + b, "Ternary must be called with a Boolean value as a condition.")
+end function
+
+function DKE_EvalLogical(ec as object, node as object) as object
+    op = node.op
+    left = DKE_ValToInternal(DKE_EvalAny(ec, node.l))
+    if left.t <> "boolean"
+        throw DKE_FuncError(DKE_ValToPreview(left) + " " + op + " ...", "'" + op + "' must be called with boolean operands.")
+    end if
+    if op = "||" and left.v then return left
+    if op = "&&" and not left.v then return DKE_Bool(false)
+    right = DKE_ValToInternal(DKE_EvalAny(ec, node.r))
+    if right.t <> "boolean"
+        throw DKE_FuncError(DKE_ValToPreview(left) + " " + op + " " + DKE_ValToPreview(right), "Operator '" + op + "' cannot be applied to different types: Boolean and " + DKE_TypeToString(right.t) + ".")
+    end if
+    return DKE_Bool(right.v)
+end function
+
+function DKE_BinPreview(left as object, op as string, right as object) as string
+    return DKE_ValToPreview(left) + " " + op + " " + DKE_ValToPreview(right)
+end function
+
+function DKE_EvalBinary(ec as object, node as object) as object
+    op = node.op
+    left = DKE_EvalAny(ec, node.l)
+    right = DKE_EvalAny(ec, node.r)
+    if left.t = "integer" and right.t = "number"
+        left = DKE_Num(left.v)
+    else if left.t = "number" and right.t = "integer"
+        right = DKE_Num(right.v)
+    end if
+    if left.t <> right.t
+        throw DKE_FuncError(DKE_BinPreview(left, op, right), "Operator '" + op + "' cannot be applied to different types: " + DKE_TypeToString(left.t) + " and " + DKE_TypeToString(right.t) + ".")
+    end if
+    if op = "==" or op = "!="
+        res = DKE_ValuesStrictEqual(left, right)
+        if op = "!=" then res = not res
+        return DKE_Bool(res)
+    end if
+    if op = ">" or op = ">=" or op = "<" or op = "<="
+        return DKE_EvalCompare(op, left, right)
+    end if
+    if op = "+" or op = "-"
+        return DKE_EvalSum(op, left, right)
+    end if
+    return DKE_EvalFactor(op, left, right)
+end function
+
+' JavaScript `===` on the underlying values (dicts/arrays compare by reference).
+function DKE_ValuesStrictEqual(left as object, right as object) as boolean
+    t = left.t
+    if t = "datetime" then return left.v.ms = right.v.ms
+    if t = "dict" or t = "array" then return DKE_SameRef(left.v, right.v)
+    if t = "function" then return false
+    return left.v = right.v
+end function
+
+function DKE_SameRef(a as object, b as object) as boolean
+    if DK_IsDict(a) and DK_IsDict(b)
+        marker = "__dke_same_ref_probe"
+        if a.DoesExist(marker) or b.DoesExist(marker) then return false
+        a[marker] = true
+        same = b.DoesExist(marker)
+        a.Delete(marker)
+        return same
+    end if
+    if DK_IsArray(a) and DK_IsArray(b)
+        n = a.Count()
+        if n <> b.Count() then return false
+        a.Push(invalid)
+        same = b.Count() = n + 1
+        a.Pop()
+        return same
+    end if
+    return false
+end function
+
+function DKE_EvalCompare(op as string, left as object, right as object) as object
+    t = left.t
+    if t <> "number" and t <> "integer" and t <> "datetime"
+        throw DKE_FuncError(DKE_BinPreview(left, op, right), "Operator '" + op + "' cannot be applied to " + DKE_TypeToString(t) + " type.")
+    end if
+    if t = "datetime"
+        l = left.v.ms
+        r = right.v.ms
+    else
+        l = left.v
+        r = right.v
+    end if
+    if op = ">" then return DKE_Bool(l > r)
+    if op = ">=" then return DKE_Bool(l >= r)
+    if op = "<" then return DKE_Bool(l < r)
+    return DKE_Bool(l <= r)
+end function
+
+function DKE_EvalSum(op as string, left as object, right as object) as object
+    t = left.t
+    if t <> "string" and t <> "number" and t <> "integer"
+        throw DKE_FuncError(DKE_BinPreview(left, op, right), "Operator '" + op + "' cannot be applied to " + DKE_TypeToString(t) + " type.")
+    end if
+    if t = "string"
+        if op = "-"
+            throw DKE_FuncError(DKE_BinPreview(left, op, right), "Operator '" + op + "' cannot be applied to " + DKE_TypeToString(t) + " type.")
+        end if
+        return { t: "string", v: left.v + right.v }
+    end if
+    if t = "number"
+        if op = "+" then return DKE_Num(left.v + right.v)
+        return DKE_Num(left.v - right.v)
+    end if
+    if op = "+"
+        r = DK_AddLong(left.v, right.v)
+    else
+        r = DK_SubLong(left.v, right.v)
+    end if
+    if r = invalid then throw DKE_FuncError(DKE_BinPreview(left, op, right), "Integer overflow.")
+    return { t: "integer", v: r }
+end function
+
+function DKE_EvalFactor(op as string, left as object, right as object) as object
+    t = left.t
+    if t <> "number" and t <> "integer"
+        throw DKE_FuncError(DKE_BinPreview(left, op, right), "Operator '" + op + "' cannot be applied to " + DKE_TypeToString(t) + " type.")
+    end if
+    if op <> "*" and right.v = 0
+        throw DKE_FuncError(DKE_BinPreview(left, op, right), "Division by zero is not supported.")
+    end if
+    if t = "number"
+        a# = left.v
+        b# = right.v
+        if op = "*" then return DKE_Num(a# * b#)
+        if op = "/" then return DKE_Num(a# / b#)
+        return DKE_Num(DK_Fmod(a#, b#))
+    end if
+    a& = left.v
+    b& = right.v
+    if op = "*"
+        r = DK_MulLong(a&, b&)
+        if r = invalid then throw DKE_FuncError(DKE_BinPreview(left, op, right), "Integer overflow.")
+        return { t: "integer", v: r }
+    end if
+    if a& = DK_LongMin() and b& = -1&
+        if op = "%" then return DKE_Int(0)
+        throw DKE_FuncError(DKE_BinPreview(left, op, right), "Integer overflow.")
+    end if
+    if op = "/" then return DKE_Int(a& \ b&)
+    return DKE_Int(a& mod b&)
+end function
+
+' ---------------------------------------------------------------- calls
+
+function DKE_EvalArgs(ec as object, nodes as object) as object
+    args = []
+    for each n in nodes
+        args.Push(DKE_EvalAny(ec, n))
+    end for
+    return args
+end function
+
+function DKE_ArgsKey(name as string, args as object) as string
+    parts = []
+    for each a in args
+        parts.Push(a.t)
+    end for
+    return name + ":" + parts.Join("#")
+end function
+
+function DKE_EvalCall(ec as object, node as object) as object
+    name = node.name
+    args = DKE_EvalArgs(ec, node.args)
+    reg = DKE_Registry()
+    findRes = invalid
+    if ec.custom <> invalid
+        findRes = DKE_FindBestMatched(ec.custom[name], args)
+    end if
+    if findRes = invalid or findRes.type <> "match"
+        exact = reg.funcByArgs[DKE_ArgsKey(name, args)]
+        if exact <> invalid
+            findRes = { type: "match", func: exact, conversions: 0 }
+        else
+            builtin = DKE_FindBestMatched(reg.funcs[name], args)
+            if builtin.type = "match" or findRes = invalid or findRes.type = "missing"
+                findRes = builtin
+            end if
+        end if
+    end if
+    if findRes.type <> "match" then DKE_ThrowMatchError(name, args, findRes)
+    def = findRes.func
+    if findRes.conversions > 0 then args = DKE_ConvertArgs(def, args)
+    try
+        return DKE_InvokeDef(ec, def, args)
+    catch e
+        if DKE_IsFuncErr(e) then throw e
+        throw DKE_FuncError(name + "(" + DKE_ArgsToStr(args) + ")", DKE_ErrMessage(e))
+    end try
+end function
+
+function DKE_EvalMethod(ec as object, node as object) as object
+    name = node.name
+    args = [DKE_EvalAny(ec, node.obj)]
+    args.Append(DKE_EvalArgs(ec, node.args))
+    reg = DKE_Registry()
+    def = reg.methodByArgs[DKE_ArgsKey(name, args)]
+    if def = invalid
+        findRes = DKE_FindBestMatched(reg.methods[name], args)
+        if findRes.type <> "match"
+            rest = DKE_ArraySlice(args, 1)
+            prefix = name + "(" + DKE_ArgsToStr(rest) + ")"
+            t = findRes.type
+            if t = "few" and args.Count() = 1
+                throw DKE_FuncError(prefix, "Method requires non empty argument list.")
+            else if t = "many" or t = "few" or t = "mismatch"
+                throw DKE_FuncError(prefix, "Method has no matching overload for given argument types: " + DKE_ArgsTypes(rest) + ".")
+            end if
+            throw DKE_FuncError(prefix, "Unknown method name: " + name + ".")
+        end if
+        def = findRes.func
+        if findRes.conversions > 0 then args = DKE_ConvertArgs(def, args)
+    end if
+    try
+        return DKE_InvokeDef(ec, def, args)
+    catch e
+        if DKE_IsFuncErr(e) then throw e
+        throw DKE_FuncError(name + "(" + DKE_ArgsToStr(DKE_ArraySlice(args, 1)) + ")", DKE_ErrMessage(e))
+    end try
+end function
+
+function DKE_ArraySlice(arr as object, start as integer, finish = -1 as integer) as object
+    if finish < 0 then finish = arr.Count()
+    out = []
+    for i = start to finish - 1
+        out.Push(arr[i])
+    end for
+    return out
+end function

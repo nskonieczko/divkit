@@ -1,0 +1,27 @@
+' Shared helpers for expression unit tests.
+
+function DKET_Context(vars = invalid as dynamic) as object
+    ctx = DKE_NewContext()
+    ctx.vars = DK_Dict()
+    if vars <> invalid
+        for each k in vars
+            ctx.vars[k] = vars[k]
+        end for
+    end if
+    ctx.getVariable = function(name as string) as dynamic
+        return m.vars[name]
+    end function
+    return ctx
+end function
+
+' Evaluates `@{expr}` and returns the typed result.
+function DKET_Eval(expr as string, vars = invalid as dynamic) as object
+    return DKE_EvalString("@{" + expr + "}", DKET_Context(vars)).result
+end function
+
+' Evaluates `@{expr}` and returns its string form (valToString semantics) or "error: <message>".
+function DKET_Str(expr as string, vars = invalid as dynamic) as string
+    r = DKET_Eval(expr, vars)
+    if r.t = "error" then return "error: " + r.v
+    return r.t + ":" + DKE_ValueToString(r)
+end function

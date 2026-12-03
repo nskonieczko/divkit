@@ -1,0 +1,135 @@
+' Layout context and text measurement helpers.
+
+' Creates a layout context.
+' options (all optional):
+'   scale         px per dp (default 1.5 = FHD 1920x1080 for a 1280dp wide design)
+'   fontScale     extra multiplier for sp units (default 1.0)
+'   rtl           right-to-left layout direction (default false)
+'   measureText   function(props, maxWidth) as { width, height } - called as ctx.measureText
+'   imageSizes    AA url -> { w, h } natural image sizes in px (filled by the renderer)
+'   state         AA path -> { selectedTab, currentItem } runtime UI state
+function DKL_NewContext(options = invalid as dynamic) as object
+    ctx = {
+        scale: 1.5
+        fontScale: 1.0
+        rtl: false
+        measureText: DKL_EstimateText
+        richTextMeasurement: false
+        imageSizes: {}
+        state: {}
+        pagerCounts: {}
+        defaultSwitchSize: { w: 51, h: 31 }
+    }
+    if type(options) = "roAssociativeArray"
+        for each k in options
+            ctx[k] = options[k]
+        end for
+    end if
+    if ctx.measureText = invalid then ctx.measureText = DKL_EstimateText
+    ctx.imageSizes.SetModeCaseSensitive()
+    ctx.pagerCounts.SetModeCaseSensitive()
+    return ctx
+end function
+
+' Maps font_weight / font_weight_value to one of light | regular | medium | bold.
+function DKL_FontWeight(obj as dynamic, weightKey = "font_weight" as string, valueKey = "font_weight_value" as string, def = "regular" as string) as string
+    wv = DKL_Get(obj, valueKey)
+    if DKL_IsNumber(wv)
+        if wv >= 600 then return "bold"
+        if wv >= 500 then return "medium"
+        if wv <= 300 then return "light"
+        return "regular"
+    end if
+    w = DKL_Get(obj, weightKey)
+    if w = "light" or w = "medium" or w = "bold" or w = "regular" then return w
+    return def
+end function
+
+' Resolved text style of a div with div-font-base properties.
+function DKL_TextStyle(ctx as object, div as object, textKey = "text" as string) as object
+    unit = DKL_StrField(div, "font_size_unit", "sp")
+    fontSize = DKL_ToPx(ctx, DKL_Get(div, "font_size", 12), unit)
+    lh = DKL_Get(div, "line_height")
+    lineHeight = 0.0
+    if DKL_IsNumber(lh) then lineHeight = DKL_ToPx(ctx, lh, unit)
+    return {
+        sourceDiv: div
+        text: DKL_StrField(div, textKey, "")
+        fontSize: fontSize
+        fontWeight: DKL_FontWeight(div)
+        fontFamily: DKL_StrField(div, "font_family", "")
+        lineHeight: lineHeight
+        letterSpacing: DKL_NumField(div, "letter_spacing", 0) * fontSize
+        maxLines: DKL_Round(DKL_NumField(div, "max_lines", 0))
+        color: DKL_Get(div, "text_color", "#FF000000")
+    }
+end function
+
+' Largest font size used by the text (ranges may enlarge lines).
+function DKL_MaxRangeFontSize(ctx as object, div as object, base as dynamic) as dynamic
+    maxSize = base
+    for each r in DKL_Arr(DKL_Get(div, "ranges"))
+        fs = DKL_Get(r, "font_size")
+        if DKL_IsNumber(fs)
+            px = DKL_ToPx(ctx, fs, DKL_StrField(r, "font_size_unit", "sp"))
+            if px > maxSize then maxSize = px
+        end if
+    end for
+    return maxSize
+end function
+
+' Default text estimator: average glyph width 0.55em, greedy word wrapping.
+' Called as ctx.measureText(props, maxWidth); maxWidth < 0 means unbounded.
+function DKL_EstimateText(props as object, maxWidth as dynamic) as object
+    fs = props.fontSize
+    charW = fs * 0.55 + DKL_Num(props.letterSpacing, 0)
+    lineH = props.lineHeight
+    if lineH = invalid or lineH <= 0 then lineH = fs * 1.25
+    text = props.text
+    if text = invalid then text = ""
+    paragraphs = text.Split(Chr(10))
+    lines = []
+    maxLineW = 0.0
+    for each para in paragraphs
+        words = para.Split(" ")
+        cur = 0.0
+        first = true
+        for each word in words
+            ww = Len(word) * charW
+            if first
+                cur = ww
+                first = false
+            else if maxWidth >= 0 and cur + charW + ww > maxWidth
+                lines.Push(cur)
+                cur = ww
+            else
+                cur = cur + charW + ww
+            end if
+            ' extremely long words are broken by characters
+            while maxWidth > 0 and cur > maxWidth
+                lines.Push(maxWidth)
+                cur = cur - maxWidth
+            end while
+        end for
+        lines.Push(cur)
+    end for
+    if props.maxLines <> invalid and props.maxLines > 0 and lines.Count() > props.maxLines
+        lines = DKL_ArraySlice(lines, 0, props.maxLines)
+    end if
+    for each lw in lines
+        if lw > maxLineW then maxLineW = lw
+    end for
+    if maxWidth >= 0 and maxLineW > maxWidth then maxLineW = maxWidth
+    if text = "" then return { width: 0, height: lineH, lines: 1 }
+    return { width: maxLineW, height: lines.Count() * lineH, lines: lines.Count() }
+end function
+
+function DKL_ArraySlice(arr as object, start as integer, count as integer) as object
+    res = []
+    last = start + count - 1
+    if last > arr.Count() - 1 then last = arr.Count() - 1
+    for i = start to last
+        res.Push(arr[i])
+    end for
+    return res
+end function

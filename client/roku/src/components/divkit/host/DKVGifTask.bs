@@ -1,0 +1,96 @@
+sub init()
+    m.top.functionName = "DKVGT_Run"
+end sub
+
+sub DKVGT_Run()
+    response = { ok: false, error: "", url: m.top.url, files: [], directory: "" }
+    transfer = invalid
+    try
+        if m.top.cancelled then throw "gif_cancelled"
+        fs = CreateObject("roFileSystem")
+        device = CreateObject("roDeviceInfo")
+        for i = 1 to 4
+            ' Poster retains decoded textures after file deletion; never recycle URIs.
+            directory = "tmp:/dkvgif_" + device.GetRandomUUID()
+            if fs.CreateDirectory(directory)
+                response.directory = directory
+                exit for
+            end if
+        end for
+        if response.directory = "" then throw "gif_cache_unavailable"
+        bytes = CreateObject("roByteArray")
+        lower = LCase(m.top.url)
+        if Left(lower, 5) = "pkg:/" or Left(lower, 5) = "tmp:/"
+            DKVGT_CheckSize(fs, m.top.url, m.top.limits)
+            if not bytes.ReadFile(m.top.url) then throw "gif_read_failed"
+        else if Left(lower, 7) = "http://" or Left(lower, 8) = "https://"
+            raw = response.directory + "/source.gif"
+            response.files.Push(raw)
+            port = CreateObject("roMessagePort")
+            transfer = CreateObject("roUrlTransfer")
+            transfer.SetMessagePort(port)
+            transfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
+            transfer.InitClientCertificates()
+            transfer.EnableEncodings(true)
+            transfer.SetUrl(m.top.url)
+            if not transfer.AsyncGetToFile(raw) then throw "gif_download_failed"
+            elapsed = CreateObject("roTimespan")
+            event = invalid
+            while elapsed.TotalMilliseconds() < 30000 and not m.top.cancelled
+                event = Wait(100, port)
+                DKVGT_CheckSize(fs, raw, m.top.limits)
+                if type(event) = "roUrlEvent" then exit while
+            end while
+            if m.top.cancelled then throw "gif_cancelled"
+            if type(event) <> "roUrlEvent" then throw "gif_download_timeout"
+            if event.GetResponseCode() < 200 or event.GetResponseCode() >= 300 then throw "gif_download_failed"
+            DKVGT_CheckSize(fs, raw, m.top.limits)
+            if not bytes.ReadFile(raw) then throw "gif_read_failed"
+        else
+            throw "unsupported_gif_uri"
+        end if
+        if m.top.cancelled then throw "gif_cancelled"
+        sink = { directory: response.directory, files: response.files, owner: m.top, writeFrame: DKVGT_WriteFrame }
+        decoded = DKVG_Decode(bytes, m.top.limits, sink)
+        if not decoded.ok then throw decoded.error
+        if m.top.cancelled then throw "gif_cancelled"
+        response.manifest = { frames: decoded.frames, loopCount: decoded.loopCount, width: decoded.width, height: decoded.height }
+        response.ok = true
+    catch e
+        if transfer <> invalid then transfer.AsyncCancel()
+        response.error = "gif_load_failed"
+        if type(e) = "roAssociativeArray" and type(e.message) = "String" then response.error = e.message
+    end try
+    if not response.ok or m.top.cancelled
+        DKVGT_Cleanup(response)
+        response.ok = false
+        if response.error = "" then response.error = "gif_cancelled"
+    end if
+    m.top.result = response
+    ' Publishing before this check closes cancellation races with the render
+    ' thread: either it sees the result, or the Task owns the final cleanup.
+    if m.top.cancelled then DKVGT_Cleanup(response)
+end sub
+
+sub DKVGT_CheckSize(fs as object, uri as string, limits as dynamic)
+    info = fs.Stat(uri)
+    if type(info) <> "roAssociativeArray" then return
+    if info.size = invalid then return
+    if info.size > DKVG_Limit(limits, "maxInputBytes", 16777216) then throw "gif_input_limit"
+end sub
+
+sub DKVGT_Cleanup(response as object)
+    fs = CreateObject("roFileSystem")
+    for each file in response.files
+        fs.Delete(file)
+    end for
+    if response.directory <> "" then fs.Delete(response.directory)
+end sub
+
+function DKVGT_WriteFrame(canvas as object, width as integer, height as integer, index as integer) as string
+    if m.owner.cancelled then throw "gif_cancelled"
+    uri = m.directory + "/frame_" + index.ToStr() + ".png"
+    m.files.Push(uri)
+    if not DKVG_Png(canvas, width, height).WriteFile(uri) then throw "gif_frame_write_failed"
+    return uri
+end function

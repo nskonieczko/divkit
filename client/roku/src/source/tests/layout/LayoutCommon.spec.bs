@@ -1,0 +1,90 @@
+namespace tests
+    @suite("Layout: common helpers")
+    class LayoutCommonTests extends rooibos.BaseTestSuite
+
+        @describe("colors")
+
+        @it("parses DivKit color formats")
+        function _()
+            c = DKL_ParseColor("#ABC")
+            m.assertEqual(c.r, 170)
+            m.assertEqual(c.a, 255)
+            c = DKL_ParseColor("#8000FF00")
+            m.assertEqual(c.a, 128)
+            m.assertEqual(c.g, 255)
+            c = DKL_ParseColor("#F00F")
+            m.assertEqual(c.a, 255)
+            m.assertEqual(c.r, 0)
+            m.assertEqual(c.b, 255)
+            m.assertInvalid(DKL_ParseColor("red"))
+            m.assertInvalid(DKL_ParseColor("#12345"))
+        end function
+
+        @it("converts to SceneGraph 0xRRGGBBAA integers")
+        function _()
+            m.assertEqual(DKL_RokuColor("#FF0000"), &hFF0000FF)
+            m.assertEqual(DKL_RokuColor("#80FF0000"), &hFF000080)
+            m.assertEqual(DKL_RokuColor("#000000"), &h000000FF)
+            m.assertEqual(DKL_RokuColor("nope", "#FFFFFF"), &hFFFFFFFF)
+            m.assertEqual(DKL_RokuColor("#FF0000", "#0000", 0.5), &hFF000080)
+        end function
+
+        @it("interpolates gradient stops")
+        function _()
+            stops = DKL_GradientStops({ colors: ["#000000", "#FFFFFF"] })
+            m.assertEqual(stops.Count(), 2)
+            mid = DKL_GradientColorAt(stops, 0.5)
+            m.assertEqual(mid.r, 128)
+            stops = DKL_GradientStops({ color_map: [{ color: "#FF0000", position: 0 }, { color: "#0000FF", position: 0.25 }] })
+            m.assertEqual(DKL_GradientColorAt(stops, 0.9).b, 255)
+        end function
+
+        @describe("geometry")
+
+        @it("clamps corner radii to half the box")
+        function _()
+            ctx = DKLT_Ctx()
+            r = DKL_CornerRadii(ctx, { corner_radius: 100 }, 50, 40)
+            m.assertEqual(r.tl, 20.0)
+            cr = {}
+            cr["top-left"] = 4
+            cr["bottom-right"] = 6
+            r = DKL_CornerRadii(ctx, { corner_radius: 2, corners_radius: cr }, 50, 40)
+            m.assertEqual(r.tl, 4.0)
+            m.assertEqual(r.tr, 2.0)
+            m.assertEqual(r.br, 6.0)
+        end function
+
+        @it("computes visible percentages")
+        function _()
+            m.assertEqual(DKL_VisiblePercent(DKL_Rect(0, 0, 100, 100), DKL_Rect(50, 0, 100, 100)), 50.0)
+            m.assertEqual(DKL_VisiblePercent(DKL_Rect(0, 0, 100, 100), DKL_Rect(200, 0, 100, 100)), 0)
+        end function
+
+        @describe("focus")
+
+        @it("finds the nearest focusable in a direction")
+        function _()
+            cands = [DKL_Rect(0, 0, 10, 10), DKL_Rect(100, 0, 10, 10), DKL_Rect(0, 100, 10, 10), DKL_Rect(100, 100, 10, 10)]
+            m.assertEqual(DKL_FindNextFocus(cands, cands[0], "right"), 1)
+            m.assertEqual(DKL_FindNextFocus(cands, cands[0], "down"), 2)
+            m.assertEqual(DKL_FindNextFocus(cands, cands[0], "left"), -1)
+            m.assertEqual(DKL_FindNextFocus(cands, cands[3], "up"), 1)
+            m.assertEqual(DKL_FindNextFocus(cands, invalid, "down"), 0)
+        end function
+
+        @it("prefers candidates in the beam")
+        function _()
+            cands = [DKL_Rect(0, 0, 10, 10), DKL_Rect(30, 40, 10, 10), DKL_Rect(200, 0, 10, 10)]
+            m.assertEqual(DKL_FindNextFocus(cands, cands[0], "right"), 2)
+        end function
+
+        @it("scrolls items into view")
+        function _()
+            m.assertEqual(DKL_ScrollIntoView(0, 250, 50, 200, 1000), 100)
+            m.assertEqual(DKL_ScrollIntoView(300, 250, 50, 200, 1000), 250)
+            m.assertEqual(DKL_ScrollIntoView(0, 900, 50, 200, 500), 500)
+            m.assertEqual(DKL_ScrollIntoView(0, 250, 50, 200, 1000, "center"), 175.0)
+        end function
+    end class
+end namespace

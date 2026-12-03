@@ -1,0 +1,381 @@
+import "pkg:/components/divkit/render/DKVPixel.bs"
+import "pkg:/components/divkit/render/DKVPixelShadow.bs"
+import "pkg:/components/divkit/render/DKVPixelResources.bs"
+import "pkg:/components/divkit/render/DKVGifDecoder.bs"
+import "pkg:/components/divkit/render/DKXShimmerRender.bs"
+import "pkg:/components/divkit/host/DKVVisualTask.bs"
+
+namespace tests
+    @suite("Pure visual rasterizer")
+    class DKVPixelTests extends rooibos.BaseTestSuite
+        private function linear(width = 4 as double, height = 2 as double, angle = 0 as double) as object
+            return { kind: "gradient", width: width, height: height, background: { type: "gradient", angle: angle, colors: ["#000000", "#FFFFFF"] } }
+        end function
+
+        private function shadow() as object
+            return { kind: "shadow", width: 1, height: 1, shadow: { blur: 0, color: "#FFFFFF", alpha: 1, offset: { x: { value: 0 }, y: { value: 0 } } } }
+        end function
+
+        private function near(actual as double, expected as double, tolerance = 0.0001# as double)
+            m.assertTrue(Abs(actual - expected) < tolerance, actual.ToStr() + " != " + expected.ToStr())
+        end function
+
+        private function colorNear(actual as object, expected as object)
+            for i = 0 to 3
+                m.near(actual[i], expected[i])
+            end for
+        end function
+
+        private function alphaAt(result as object, x as integer, y as integer) as integer
+            return result.pixels[(y * result.width + x) * 4 + 3]
+        end function
+
+        @describe("Independent geometry and premultiplied color references")
+        @it("projects along the CSS magic-corner line on non-square boxes")
+        function _()
+            p = DKVP_Prepare(m.linear(8, 2, 30))
+            m.assertTrue(p.ok, p.error)
+            ' dot((2,-.5),(.8660254,-.5)) / (8*.8660254+2*.5)+.5
+            m.near(DKVP_Sample(p, 6, 0.5#)[0], 191.25#)
+            m.near(DKVP_Sample(p, 2, 1.5#)[0], 63.75#)
+            m.near(DKVP_Sample(DKVP_Prepare(m.linear(8, 2, 90)), 3, 0.5#)[0], 191.25#)
+            m.near(DKVP_Sample(DKVP_Prepare(m.linear(8, 2, 180)), 2, 1)[0], 191.25#)
+        end function
+
+        @it("stable sorts stops extends endpoints and keeps the final repeated stop at its boundary")
+        function _()
+            job = m.linear()
+            job.background.color_map = [
+                { position: 0.8#, color: "#FFFFFF" }
+                { position: 0.2#, color: "#FF0000" }
+                { position: 0.5#, color: "#00FF00" }
+                { position: 0.5#, color: "#0000FF" }
+            ]
+            p = DKVP_Prepare(job)
+            m.assertTrue(p.ok, p.error)
+            m.assertEqual(DKVP_ColorAt(p.stops, -1), [255, 0, 0, 255])
+            m.assertEqual(DKVP_ColorAt(p.stops, 2), [255, 255, 255, 255])
+            m.colorNear(DKVP_ColorAt(p.stops, 0.5#), [0, 0, 255, 255])
+            m.near(DKVP_ColorAt(p.stops, 0.35#)[0], 127.5#)
+            m.near(DKVP_ColorAt(p.stops, 0.35#)[1], 127.5#)
+            m.near(DKVP_ColorAt(p.stops, 0.65#)[0], 127.5#)
+            m.near(DKVP_ColorAt(p.stops, 0.65#)[2], 255)
+        end function
+
+        @it("interpolates transparent colors in premultiplied space with no dark or colored fringe")
+        function _()
+            job = m.linear()
+            job.background.colors = ["#00FF0000", "#800000FF"]
+            p = DKVP_Prepare(job)
+            m.colorNear(DKVP_ColorAt(p.stops, 0.5#), [0, 0, 255, 64])
+            job.background.colors = ["#00FF0000", "#0000FF00"]
+            p = DKVP_Prepare(job)
+            m.assertEqual(DKVP_ColorAt(p.stops, 0.5#), [0, 0, 0, 0])
+            ' Opaque red to half-alpha blue: premultiplied midpoint is 2:1 red:blue.
+            job.background.colors = ["#FF0000", "#800000FF"]
+            p = DKVP_Prepare(job)
+            m.near(DKVP_ColorAt(p.stops, 0.5#)[0], 169.7780678851175#)
+            m.near(DKVP_ColorAt(p.stops, 0.5#)[2], 85.2219321148825#)
+        end function
+
+        @it("matches independent Canvas gradient reference fields within one byte")
+        function _()
+            references = ParseJson(ReadAsciiFile("pkg:/source/tests/render/fixtures/pixel/canvas.json"))
+            for each reference in references
+                result = DKVP_Render(reference.job)
+                m.assertTrue(result.ok, result.error)
+                golden = CreateObject("roByteArray")
+                golden.FromHexString(reference.rgba)
+                m.assertEqual(result.pixels.Count(), golden.Count())
+                for i = 0 to golden.Count() - 1
+                    m.assertTrue(Abs(result.pixels[i] - golden[i]) <= 1, reference.name + " byte " + i.ToStr())
+                end for
+            end for
+        end function
+
+        @it("resolves all radial extents including centers outside the bounds")
+        function _()
+            job = { type: "radial_gradient", width: 8, height: 6, colors: ["#000000", "#FFFFFF"], center_x: { type: "relative", value: -0.25# }, center_y: { type: "relative", value: 0.5# } }
+            expected = [2#, 10#, Sqr(13#), Sqr(109#)]
+            names = ["nearest_side", "farthest_side", "nearest_corner", "farthest_corner"]
+            for i = 0 to 3
+                job.radius = { type: "relative", value: names[i] }
+                p = DKVP_Prepare(job)
+                m.assertTrue(p.ok, p.error)
+                m.near(p.radius, expected[i])
+                m.near(DKVP_Sample(p, -2, 3)[0], 0)
+                m.near(DKVP_Sample(p, -2 + expected[i] / 2#, 3)[0], 127.5#)
+            end for
+        end function
+
+        @it("resolves radial dp sp px and explicit zero radii")
+        function _()
+            job = { type: "radial_gradient", width: 8, height: 6, scale: 2, fontScale: 1.5#, colors: ["#000000", "#FFFFFF"], center_x: { type: "fixed", value: 2, unit: "dp" }, center_y: { type: "fixed", value: 1, unit: "sp" }, radius: { type: "fixed", value: 2, unit: "px" } }
+            p = DKVP_Prepare(job)
+            m.assertTrue(p.ok, p.error)
+            m.near(p.cx, 4)
+            m.near(p.cy, 3)
+            m.near(p.radius, 2)
+            job.radius.unit = "sp"
+            m.near(DKVP_Prepare(job).radius, 6)
+            job.radius.value = 0
+            p = DKVP_Prepare(job)
+            m.assertEqual(DKVP_Sample(p, 4, 3), [0, 0, 0, 255])
+            m.assertEqual(DKVP_Sample(p, 4.1#, 3), [255, 255, 255, 255])
+        end function
+
+        @describe("Analytic rounded rectangle alpha")
+        @it("integrates quarter circles and fractional edges instead of scaling a mask")
+        function _()
+            p = DKVP_Prepare({ kind: "mask", width: 2, height: 2, radii: { tl: 1, tr: 1, br: 1, bl: 1 } })
+            m.assertTrue(p.ok, p.error)
+            m.near(DKVP_Coverage(p, 0, 0), 0.7853981633974483#)
+            m.near(DKVP_Coverage(p, 1, 1), 0.7853981633974483#)
+            m.near(DKVP_Coverage(p, -1, 0), 0)
+            result = DKVP_Render({ kind: "mask", width: 1.5#, height: 1.25# })
+            m.assertTrue(result.ok, result.error)
+            m.assertEqual(result.pixels.ToHexString(), "FFFFFFFFFFFFFF80FFFFFF40FFFFFF20")
+        end function
+
+        @it("handles asymmetric fractional radii with a common overlapping-corner scale")
+        function _()
+            p = DKVP_Prepare({ kind: "mask", width: 4, height: 3, radii: { tl: 4, tr: 2, br: 0, bl: 2 } })
+            m.assertTrue(p.ok, p.error)
+            for i = 0 to 3
+                m.near(p.corners[i], [2, 1, 0, 1][i])
+            end for
+            area# = 0#
+            for y = 0 to 2
+                for x = 0 to 3
+                    area# = area# + DKVP_Coverage(p, x, y)
+                end for
+            end for
+            m.near(area#, 12# - 6# * (1# - 3.141592653589793# / 4#))
+            m.near(DKVP_RectArea(p, 0, 0, 4, 3), area#)
+            fractional = DKVP_Prepare({ kind: "mask", width: 3.5#, height: 2.5#, radii: { tl: 0.375#, tr: 0.625#, br: 0.875#, bl: 1.125# } })
+            m.assertTrue(fractional.ok, fractional.error)
+            area# = 0#
+            for y = 0 to 2
+                for x = 0 to 3
+                    area# = area# + DKVP_Coverage(fractional, x, y)
+                end for
+            end for
+            m.near(area#, 8.75# - 2.5625# * (1# - 3.141592653589793# / 4#))
+        end function
+
+        @it("preserves sub-byte coverage accuracy for large circular corners")
+        function _()
+            ' Independent 1048576-subrow numerical integrations.
+            references = ParseJson(ReadAsciiFile("pkg:/source/tests/render/fixtures/pixel/large-corners.json"))
+            for each reference in references
+                r = reference.radius
+                p = { width: r * 2#, height: r * 2#, corners: [r, r, r, r] }
+                m.near(DKVP_Coverage(p, reference.x, reference.y), reference.coverage)
+            end for
+        end function
+
+        @describe("Gaussian shape and source alpha shadows")
+        @it("renders hard fractional offsets and multiplies color alpha exactly once")
+        function _()
+            job = m.shadow()
+            job.shadow.color = "#804080C0"
+            job.shadow.alpha = 0.5#
+            job.shadow.offset.x.value = -0.5#
+            job.shadow.offset.y.value = 0.25#
+            result = DKVP_Render(job)
+            m.assertTrue(result.ok, result.error)
+            m.assertEqual([result.width, result.height, result.offsetX, result.offsetY], [2, 2, -1, 0])
+            m.assertEqual(result.pixels.ToHexString(), "4080C0184080C0184080C0084080C008")
+            job.width = 0.01#
+            job.shadow.color = "#2BFFFFFF"
+            job.shadow.alpha = 1
+            job.shadow.offset.x.value = 0
+            job.shadow.offset.y.value = 0
+            result = DKVP_Render(job)
+            m.assertTrue(result.ok, result.error)
+            m.assertEqual(result.pixels.ToHexString(), "00000000")
+        end function
+
+        @it("matches an independently evaluated two-dimensional Gaussian impulse")
+        function _()
+            reference = ParseJson(ReadAsciiFile("pkg:/source/tests/render/fixtures/pixel/gaussian.json"))
+            job = m.shadow()
+            job.shadow.blur = 2
+            result = DKVP_Render(job)
+            m.assertTrue(result.ok, result.error)
+            m.assertEqual([result.width, result.height, result.offsetX, result.offsetY], [9, 9, -4, -4])
+            for y = 0 to 8
+                for x = 0 to 8
+                    m.assertEqual(m.alphaAt(result, x, y), reference.alpha[y * 9 + x])
+                end for
+            end for
+        end function
+
+        @it("uses the supplied glyph or image alpha without double-counting fractional edge coverage")
+        function _()
+            job = m.shadow()
+            job.mask = CreateObject("roByteArray")
+            job.mask.FromHexString("80")
+            job.shadow.offset.x.value = 0.5#
+            result = DKVP_Render(job)
+            m.assertTrue(result.ok, result.error)
+            m.assertEqual(result.pixels.ToHexString(), "FFFFFF40FFFFFF40")
+            job.Delete("mask")
+            job.pixels = CreateObject("roByteArray")
+            job.pixels.FromHexString("FF000080")
+            result = DKVP_Render(job)
+            m.assertTrue(result.ok, result.error)
+            m.assertEqual(result.pixels.ToHexString(), "FFFFFF40FFFFFF40")
+        end function
+
+        @it("matches an independent numerical rounded-shape integral and full two-dimensional convolution")
+        function _()
+            reference = ParseJson(ReadAsciiFile("pkg:/source/tests/render/fixtures/pixel/rounded-shadow.json"))
+            result = DKVP_Render(reference.job)
+            m.assertTrue(result.ok, result.error)
+            m.assertEqual([result.width, result.height, result.offsetX, result.offsetY], reference.bounds)
+            golden = CreateObject("roByteArray")
+            golden.FromHexString(reference.rgba)
+            m.assertEqual(result.pixels.ToHexString(), golden.ToHexString())
+        end function
+
+        @it("resolves DivKit shadow dimensions without scaling already resolved outer geometry")
+        function _()
+            job = m.shadow()
+            job.width = 3
+            job.height = 2
+            job.scale = 2
+            job.fontScale = 1.5#
+            job.shadow.blur = 1
+            job.shadow.offset.x = { value: 2, unit: "sp" }
+            job.shadow.offset.y = { value: -3, unit: "px" }
+            p = DKVP_Prepare(job)
+            m.assertTrue(p.ok, p.error)
+            m.assertEqual([p.width, p.height, p.sigma, p.shiftX, p.shiftY], [3#, 2#, 1#, 6#, -3#])
+        end function
+
+        @describe("Failure and cancellation ownership")
+        @it("bounds allocations kernel work stops and unsupported data explicitly")
+        function _()
+            job = m.linear(1920, 1080)
+            m.assertTrue(DKVP_Prepare(job).ok)
+            shadow = m.shadow()
+            shadow.width = 1920
+            shadow.height = 1080
+            shadow.shadow.blur = 20
+            m.assertTrue(DKVP_Prepare(shadow).ok)
+            job.limits = { maxPixels: 10 }
+            m.assertEqual(DKVP_Render(job).error, "visual_pixel_limit")
+            job.limits = { maxWorkingBytes: 16 }
+            m.assertEqual(DKVP_Render(job).error, "visual_memory_limit")
+            job.limits = { maxOperations: 10 }
+            m.assertEqual(DKVP_Render(job).error, "visual_operation_limit")
+            job = m.linear()
+            job.limits = { maxStops: 1 }
+            m.assertEqual(DKVP_Render(job).error, "visual_stop_limit")
+            shadow.shadow.blur = 10000
+            m.assertEqual(DKVP_Render(shadow).error, "visual_kernel_limit")
+            shadow.shadow.blur = 0
+            shadow.sourceUri = "pkg:/image.png"
+            m.assertEqual(DKVP_Render(shadow).error, "visual_unsupported_source_uri")
+            m.assertEqual(DKVP_Render({ type: "unknown", width: 1, height: 1 }).error, "visual_unsupported_type")
+            m.assertEqual(DKVP_Render({ type: "mask", width: "2", height: 1 }).error, "visual_invalid_number")
+            m.assertEqual(DKVP_Render({ type: "mask", width: 1000000000, height: 1000000000 }).error, "visual_pixel_limit")
+            invalidMask = m.shadow()
+            invalidMask.mask = CreateObject("roByteArray")
+            m.assertEqual(DKVP_Render(invalidMask).error, "visual_invalid_mask")
+            invalidMask.Delete("mask")
+            invalidMask.shadow.offset = invalid
+            m.assertEqual(DKVP_Render(invalidMask).error, "visual_invalid_offset")
+            job = m.linear()
+            job.background.colors = ["#oops", "#FFFFFF"]
+            m.assertEqual(DKVP_Render(job).error, "visual_invalid_color")
+        end function
+
+        @it("checks cancellation between rows and never exposes partial buffers")
+        function _()
+            cancel = { calls: 0, stopAt: 3, isCancelled: DKVP_TestCancelled }
+            result = DKVP_Render(m.linear(2, 8), cancel)
+            m.assertEqual(result.error, "visual_cancelled")
+            m.assertInvalid(result.pixels)
+            m.assertEqual(cancel.calls, 3)
+            job = m.shadow()
+            job.shadow.blur = 2
+            ' Start + 9 source rows + first convolution row + second.
+            cancel = { calls: 0, stopAt: 12, isCancelled: DKVP_TestCancelled }
+            result = DKVP_Render(job, cancel)
+            m.assertEqual(result.error, "visual_cancelled")
+            m.assertInvalid(result.pixels)
+            cancel = { calls: 0, stopAt: 21, isCancelled: DKVP_TestCancelled }
+            result = DKVP_Render(job, cancel)
+            m.assertEqual(result.error, "visual_cancelled")
+            m.assertInvalid(result.pixels)
+        end function
+
+        @it("publishes Task PNG ownership and cleans canceled and invalid work")
+        function _()
+            task = CreateObject("roSGNode", "DKVVisualTask")
+            m.assertEqual(task.functionName, "DKVP_TaskRun")
+            owner = { request: { id: "pixel-task", job: m.linear(2, 1) }, cancelled: false }
+            context = { top: owner, run: DKVP_TaskRun }
+            context.run()
+            m.assertEqual(owner.response.error, "")
+            m.assertEqual(owner.response.id, "pixel-task")
+            m.assertTrue(Left(owner.response.uri, 15) = "tmp:/dkvvisual_")
+            bytes = CreateObject("roByteArray")
+            m.assertTrue(bytes.ReadFile(owner.response.uri))
+            m.assertTrue(bytes.Count() > 20)
+            first = owner.response.uri
+            firstResponse = owner.response
+            context.run()
+            m.assertNotEqual(first, owner.response.uri)
+            fs = CreateObject("roFileSystem")
+            m.assertTrue(DKVP_ReleaseResult(firstResponse))
+            m.assertTrue(DKVP_ReleaseResult(firstResponse))
+            m.assertEqual(firstResponse.uri, first)
+            m.assertFalse(fs.Exists(first))
+            m.assertTrue(DKVP_ReleaseResult(owner.response))
+            owner.cancelled = true
+            context.run()
+            m.assertEqual(owner.response.error, "visual_cancelled")
+            m.assertEqual(owner.response.uri, "")
+            owner.cancelled = false
+            owner.request.job.width = -1
+            context.run()
+            m.assertEqual(owner.response.error, "visual_invalid_size")
+            m.assertEqual(owner.response.uri, "")
+            owner.request = {}
+            context.run()
+            m.assertEqual(owner.response.error, "visual_invalid_request")
+            m.assertEqual(owner.response.uri, "")
+        end function
+
+        @it("releases only token-matched visual files and retains failed cleanup ownership")
+        function _()
+            bytes = CreateObject("roByteArray")
+            bytes.FromAsciiString("not a visual Task asset")
+            foreign = "tmp:/dkv_pixel_unowned.png"
+            m.assertTrue(bytes.WriteFile(foreign))
+            response = { uri: foreign, ownershipToken: "01234567-89ab-cdef-0123-456789abcdef" }
+            fs = CreateObject("roFileSystem")
+            m.assertFalse(DKVP_ReleaseResult(response))
+            m.assertTrue(fs.Exists(foreign))
+            m.assertTrue(fs.Delete(foreign))
+            response.uri = "tmp:/dkvvisual_" + response.ownershipToken + ".png"
+            m.assertTrue(DKVP_ReleaseResult(response))
+            m.assertTrue(fs.CreateDirectory(response.uri))
+            m.assertFalse(DKVP_ReleaseResult(response))
+            m.assertTrue(fs.Exists(response.uri))
+            m.assertTrue(fs.Delete(response.uri))
+            response.ownershipToken = "../not-owned"
+            m.assertFalse(DKVP_ReleaseResult(response))
+            m.assertTrue(DKVP_ReleaseResult(invalid))
+            m.assertTrue(DKVP_ReleaseResult({ uri: "" }))
+        end function
+    end class
+end namespace
+
+function DKVP_TestCancelled() as boolean
+    m.calls = m.calls + 1
+    return m.calls >= m.stopAt
+end function

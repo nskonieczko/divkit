@@ -1,0 +1,33 @@
+' Shared by the Task and renderer. Ownership survives release so concurrent
+' cancel/destroy/completion paths can retry without losing the resource handle.
+function DKVP_ReleaseResult(response as dynamic) as boolean
+    try
+        if response = invalid then return true
+        if type(response) <> "roAssociativeArray" then return false
+        uri = response.uri
+        if uri = invalid or uri = "" then return true
+        if type(uri) <> "String" and type(uri) <> "roString" then return false
+        token = response.ownershipToken
+        if type(token) <> "String" and type(token) <> "roString" then return false
+        if Len(token) <> 36 then return false
+        for i = 1 to 36
+            char = Mid(LCase(token), i, 1)
+            if i = 9 or i = 14 or i = 19 or i = 24
+                if char <> "-" then return false
+            else
+                if Instr(1, "0123456789abcdef", char) = 0 then return false
+            end if
+        end for
+        if uri <> "tmp:/dkvvisual_" + token + ".png" then return false
+        fs = CreateObject("roFileSystem")
+        if not fs.Exists(uri) then return true
+        info = fs.Stat(uri)
+        if type(info) <> "roAssociativeArray" then return false
+        if info.type <> "file" then return false
+        if fs.Delete(uri) then return true
+        ' Another completion/cancellation path may already have released it.
+        return not fs.Exists(uri)
+    catch e
+        return false
+    end try
+end function

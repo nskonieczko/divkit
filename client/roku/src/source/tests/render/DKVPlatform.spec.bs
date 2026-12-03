@@ -1,0 +1,91 @@
+namespace tests
+    @suite("Roku platform renderer")
+    class DKVPlatformTests extends rooibos.BaseTestSuite
+        function eventHost(owner as object) as object
+            return { owner: owner, calls: 0, onViewEvent: function(name as string, path as string, data as dynamic) as object
+                m.calls++
+                m.owner.event = { hostPublished: true, name: name, path: path, data: data }
+                return m.owner
+            end function }
+        end function
+
+        @describe("Event routing")
+        @it("does not publish twice when the host already notified the renderer target")
+        function _()
+            target = CreateObject("roSGNode", "Group")
+            target.addFields({ event: {} })
+            host = m.eventHost(target)
+            r = DKV_Create(target, host, { animations: false })
+            r.eventNode = target
+            DKV_ViewEvent(r, "image_loaded", "0", { url: "pkg:/image" })
+            m.assertEqual(host.calls, 1)
+            m.assertTrue(target.event.hostPublished)
+            DKV_Destroy(r)
+        end function
+
+        @it("retains host side effects and notifications to a distinct renderer target")
+        function _()
+            owner = CreateObject("roSGNode", "Group")
+            owner.addFields({ event: {} })
+            target = CreateObject("roSGNode", "Group")
+            target.addFields({ event: {} })
+            host = m.eventHost(owner)
+            r = DKV_Create(target, host, { animations: false })
+            r.eventNode = target
+            DKV_ViewEvent(r, "image_loaded", "0", { url: "pkg:/image" })
+            m.assertEqual(host.calls, 1)
+            m.assertTrue(owner.event.hostPublished)
+            m.assertEqual(target.event.type, "view")
+            m.assertEqual(target.event.name, "image_loaded")
+            DKV_Destroy(r)
+        end function
+
+        @describe("Measured layout integration")
+        @it("does not enlarge unstyled text to the largest range font")
+        function _()
+            r = DKV_Create(CreateObject("roSGNode", "Group"), DKRT_NewHost(), { animations: false })
+            DKV_Render(r, { type: "text", text: "abbbbb", font_size: 10, width: { type: "wrap_content" }, ranges: [{ start: 0, end: 1, font_size: 40 }] })
+            rangedWidth = r.layout.w
+            DKV_Render(r, { type: "text", text: "abbbbb", font_size: 40, width: { type: "wrap_content" } })
+            m.assertTrue(rangedWidth < r.layout.w)
+            DKV_Destroy(r)
+        end function
+
+        @describe("Cursor actions")
+        @it("clamps absolute positions and updates the active keyboard TextEditBox")
+        function _()
+            host = DKRT_NewHost()
+            host.vars["text"] = "hello"
+            r = DKV_Create(CreateObject("roSGNode", "Group"), host, { animations: false })
+            DKV_Render(r, { type: "input", id: "input", text_variable: "text" })
+            rec = r.nodes["0"]
+            m.assertTrue(DKV_ViewAction(r, "set_cursor_position", { id: "input", position: { type: "absolute", start: 20 } }))
+            m.assertEqual(rec.ext.cursorPosition, 5)
+            textBox = CreateObject("roSGNode", "Group")
+            textBox.addFields({ cursorPosition: 0 })
+            keyboard = CreateObject("roSGNode", "Group")
+            keyboard.addFields({ textEditBox: textBox })
+            dialog = CreateObject("roSGNode", "Group")
+            dialog.addFields({ keyboard: keyboard })
+            r.dialog = { uid: rec.uid, node: dialog }
+            m.assertTrue(DKV_ViewAction(r, "set_cursor_position", { id: "input", position: { type: "absolute", start: 2, end: 2 } }))
+            m.assertEqual(textBox.cursorPosition, 2)
+            r.dialog = invalid
+            DKV_Destroy(r)
+        end function
+
+        @it("reports unsupported range selection rather than claiming success")
+        function _()
+            host = DKRT_NewHost()
+            host.errors = []
+            host.onError = sub(message as string)
+                m.errors.Push(message)
+            end sub
+            r = DKV_Create(CreateObject("roSGNode", "Group"), host, { animations: false })
+            DKV_Render(r, { type: "input", id: "input", text_variable: "text" })
+            m.assertFalse(DKV_ViewAction(r, "set_cursor_position", { id: "input", position: { type: "absolute", start: 0, end: 2 } }))
+            m.assertEqual(host.errors, ["Roku keyboards do not expose range selection"])
+            DKV_Destroy(r)
+        end function
+    end class
+end namespace

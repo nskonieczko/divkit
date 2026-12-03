@@ -1,0 +1,7 @@
+title=DivKit Roku Sample
+major_version=0
+minor_version=1
+build_version=0
+ui_resolutions=fhd
+splash_color=#000000
+bs_const=DIVKIT_DEBUG=false

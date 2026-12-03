@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKSmokeScene" extends="Scene">
+    <interface>
+        <field id="done" type="boolean" value="false" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKNumber.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKMath.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKEasing.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKJson.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEParser.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEEval.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncs.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEUtils.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncStd.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEDecimalFormat.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncMath.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncColorTrig.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncStrings.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncCollections.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncDatetime.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKTemplates.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKRuntime.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKActions.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKTime.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKGlobals.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKHostActions.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLCommon.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLContext.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLFocus.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLLayout.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/graphics/DKNinePatch.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVCore.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVShapes.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVNinePatch.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVVisual.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVPixelResources.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVText.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVCollections.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVMedia.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVInputs.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVFocus.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVAnim.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVOverlay.bs" />
+    <script type="text/brightscript" uri="DKSmokeScene.bs" />
+</component>

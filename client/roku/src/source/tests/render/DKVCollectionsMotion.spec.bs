@@ -1,0 +1,691 @@
+namespace tests
+    @suite("DKV collection motion")
+    class DKVCollectionMotionTests extends rooibos.BaseTestSuite
+        private host
+        private r
+
+        protected override function beforeEach()
+            m.host = DKRT_NewHost()
+            m.r = DKV_Create(CreateObject("roSGNode", "Group"), m.host, { animations: false, loadImages: false, disableMedia: true })
+        end function
+
+        protected override function afterEach()
+            DKV_Destroy(m.r)
+        end function
+
+        @describe("collections and motion")
+        @it("offers remote key presses and releases to the host extension before navigation")
+        function _()
+            m.host.keys = []
+            m.host.onExtensionKey = function(key as string, press as boolean) as boolean
+                m.keys.Push({ key: key, press: press })
+                return key = "left"
+            end function
+
+            DKV_Render(m.r, DKCM_Pager())
+            m.assertTrue(DKV_HandleKey(m.r, "left", true))
+            m.assertTrue(DKV_HandleKey(m.r, "left", false))
+            m.assertEqual(DKV_CurrentItem(m.r, m.r.nodes["0"]), 0)
+            m.assertEqual(m.host.keys.Count(), 2)
+            m.assertTrue(DKV_HandleKey(m.r, "right", true))
+            m.assertEqual(DKV_CurrentItem(m.r, m.r.nodes["0"]), 1)
+        end function
+
+        @it("focuses text range hyperlinks and activates the link selected with the D-pad")
+        function _()
+            text = { type: "text", text: "One Two", ranges: [{ start: 0, end: 3, actions: [{ log_id: "one", url: "https://example.com/one" }] }, { start: 4, end: 7, actions: [{ log_id: "two", url: "https://example.com/two" }] }] }
+            DKV_Render(m.r, text)
+            rec = m.r.nodes["0"]
+            m.assertEqual(m.r.focusPath, "0")
+            m.assertTrue(DKV_IsFocusable(rec))
+            before = DKV_FocusRect(m.r, rec)
+            m.assertTrue(DKV_HandleKey(m.r, "right", true))
+            m.assertTrue(DKV_FocusRect(m.r, rec).x > before.x)
+            DKV_HandleKey(m.r, "OK", true)
+            DKV_HandleKey(m.r, "OK", false)
+            m.assertEqual(m.host.calls[0].actions[0].log_id, "two")
+        end function
+
+        @it("lays out RTL galleries from the right and navigates toward the left")
+        function _()
+            m.r.options.rtl = true
+            DKV_Render(m.r, { type: "gallery", id: "g", item_spacing: 0, items: [DKRT_Box(700, 100), DKRT_Box(700, 100), DKRT_Box(700, 100)] })
+            rec = m.r.nodes["0"]
+            m.assertTrue(m.r.nodes["0/0"].x > m.r.nodes["0/1"].x)
+            before = DKV_ScrollOffset(m.r, rec)
+            m.assertTrue(before > 0)
+            m.assertTrue(DKV_HandleKey(m.r, "left", true))
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 1)
+            m.assertTrue(DKV_ScrollOffset(m.r, rec) < before)
+            m.assertTrue(DKV_HandleKey(m.r, "right", true))
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 0)
+        end function
+
+        @it("reverses horizontal pager anchors without mirroring its content")
+        function _()
+            m.r.options.rtl = true
+            DKV_Render(m.r, DKCM_Pager())
+            rec = m.r.nodes["0"]
+            m.assertTrue(DKV_ItemOffset(rec, 0) > DKV_ItemOffset(rec, 1))
+            m.assertTrue(m.r.nodes["0/0"].x > m.r.nodes["0/1"].x)
+            m.assertEqual(m.r.nodes["0/0"].group.scale, [1.0, 1.0])
+            m.assertTrue(DKV_HandleKey(m.r, "left", true))
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 1)
+        end function
+
+        @it("advances multi-lane galleries past items sharing the same scroll anchor")
+        function _()
+            items = []
+            for i = 0 to 7
+                items.Push(DKRT_Box(700, 100))
+            end for
+            DKV_Render(m.r, { type: "gallery", id: "g", column_count: 2, item_spacing: 0, items: items })
+            rec = m.r.nodes["0"]
+            m.assertTrue(DKV_ScrollStep(m.r, rec, 1))
+            m.assertTrue(DKV_ScrollOffset(m.r, rec) > 0)
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 2)
+        end function
+
+        @it("keeps physical horizontal paddings when mirroring RTL collection items")
+        function _()
+            m.r.options.rtl = true
+            DKV_Render(m.r, { type: "gallery", id: "g", paddings: { left: 30, right: 10 }, item_spacing: 0, items: [DKRT_Box(700, 100), DKRT_Box(700, 100), DKRT_Box(700, 100)] })
+            rec = m.r.nodes["0"]
+            rect = DKV_AbsRect(m.r, m.r.nodes["0/0"])
+            m.assertTrue(Abs(rect.x + rect.w - (rec.w - rec.layout.paddings.right)) < 0.1)
+        end function
+
+        @it("does not reverse vertical collection navigation in RTL")
+        function _()
+            m.r.options.rtl = true
+            pager = DKCM_Pager()
+            pager.orientation = "vertical"
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            m.assertTrue(DKV_ItemOffset(rec, 1) > DKV_ItemOffset(rec, 0))
+            m.assertTrue(DKV_HandleKey(m.r, "down", true))
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 1)
+        end function
+
+        @it("orders vertical gallery lanes right to left without reversing vertical scrolling")
+        function _()
+            m.r.options.rtl = true
+            items = [DKRT_Box(100, 700), DKRT_Box(100, 700), DKRT_Box(100, 700), DKRT_Box(100, 700)]
+            DKV_Render(m.r, { type: "gallery", orientation: "vertical", column_count: 2, item_spacing: 0, items: items })
+            rec = m.r.nodes["0"]
+            m.assertTrue(m.r.nodes["0/0"].x > m.r.nodes["0/1"].x)
+            m.assertTrue(DKV_ScrollStep(m.r, rec, 1))
+            m.assertTrue(DKV_ScrollOffset(m.r, rec) > 0)
+        end function
+
+        @it("moves infinite pages across the seam by one stride rather than rewinding")
+        function _()
+            pager = DKCM_Pager()
+            pager.infinite_scroll = true
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            period = DKV_PagePeriod(rec.layout.scroll)
+            stride = period / 3
+            for i = 1 to 7
+                before = DKV_ScrollOffset(m.r, rec)
+                m.assertTrue(DKV_ScrollStep(m.r, rec, 1))
+                m.assertTrue(Abs(DKV_ScrollOffset(m.r, rec) - before - stride) < 0.1)
+                m.assertEqual(DKV_CurrentItem(m.r, rec), i mod 3)
+                child = m.r.nodes[rec.layout.children[i mod 3].path]
+                rect = DKV_AbsRect(m.r, child)
+                m.assertTrue(rect.x >= -1 and rect.x < rec.w)
+            end for
+        end function
+
+        @it("fills a large viewport with repeated live pages while retaining logical focus and IDs")
+        function _()
+            pager = DKCM_TinyPager()
+            pager.items[0].id = "original_page"
+            for each item in pager.items
+                item.actions = [{ log_id: "select", url: "https://example.com" }]
+            end for
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            m.assertTrue(rec.ext.repeatPaths.Count() >= 6)
+            m.assertTrue(DKCM_PageCoverage(m.r, rec) >= rec.w - 0.1)
+            m.assertEqual(m.r.focusables.Count(), 2)
+            m.assertEqual(DKV_FindById(m.r, "original_page").path, "0/0")
+            for each path in rec.ext.repeatPaths
+                repeated = m.r.nodes[path]
+                m.assertTrue(repeated.group.getParent().isSameNode(repeated.ext.repeatOuter))
+                m.assertTrue(repeated.group.getChildCount() > 0)
+            end for
+            baseline = m.r.nodes.Count()
+            for i = 1 to 12
+                m.assertTrue(DKV_ScrollStep(m.r, rec, 1))
+                m.assertTrue(DKCM_PageCoverage(m.r, rec) >= rec.w - 0.1)
+                m.assertTrue(m.r.nodes.Count() <= baseline + 2)
+            end for
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            m.assertTrue(DKCM_PageCoverage(m.r, rec) >= rec.w - 0.1)
+            for each path in rec.ext.repeatPaths
+                m.assertNotInvalid(m.r.nodes[path])
+            end for
+            pager.infinite_scroll = false
+            DKV_Render(m.r, pager)
+            m.assertEqual(m.r.nodes.Count(), 3)
+            m.assertEqual(m.r.nodes["0"].kids.getChildCount(), 2)
+        end function
+
+        @it("fills multiple vertical and RTL page cycles without leaving holes")
+        function _()
+            for each direction in ["rtl", "vertical"]
+                pager = DKCM_TinyPager()
+                if direction = "rtl" then m.r.options.rtl = true
+                if direction = "vertical" then pager.orientation = "vertical"
+                DKV_Render(m.r, pager)
+                rec = m.r.nodes["0"]
+                m.assertTrue(DKCM_PageCoverage(m.r, rec) >= DKV_Viewport(rec) - 0.1)
+                DKV_ScrollStep(m.r, rec, -1)
+                m.assertTrue(DKCM_PageCoverage(m.r, rec) >= DKV_Viewport(rec) - 0.1)
+            end for
+        end function
+
+        @it("preserves nested pager state and local indicator references without duplicating size feedback")
+        function _()
+            pager = DKCM_TinyPager()
+            inner = DKCM_Pager()
+            inner.id = "inner"
+            page = DKRT_Column([inner, { type: "indicator", pager_id: "inner" }])
+            page.extensions = [{ id: "size_provider" }, { id: "theme_support" }]
+            pager.items[0] = page
+            DKV_Render(m.r, pager)
+            original = m.r.nodes["0/0/0"]
+            DKV_SetCurrentItem(m.r, original, 1, false)
+            found = false
+            for each path in m.r.nodes["0"].ext.repeatPaths
+                repeated = m.r.nodes[path]
+                if repeated.div.__repeat_source = "0/0"
+                    found = true
+                    nested = m.r.nodes[path + "/0"]
+                    indicator = m.r.nodes[path + "/1"]
+                    m.assertEqual(DKV_CurrentItem(m.r, nested), 1)
+                    m.assertEqual(indicator.div.pager_id, nested.div.id)
+                    m.assertEqual(repeated.div.extensions.Count(), 1)
+                    m.assertEqual(repeated.div.extensions[0].id, "theme_support")
+                end if
+            end for
+            m.assertTrue(found)
+            m.assertEqual(DKV_FindById(m.r, "inner").path, "0/0/0")
+            halfway = DKV_ItemOffset(original, 1) / 2
+            original.kids.translation = [-halfway, 0]
+            event = {
+                node: original.kids, coordinates: [-halfway, 0]
+                getRoSGNode: function() as object
+                    return m.node
+                end function
+                getData: function() as object
+                    return m.coordinates
+                end function
+            }
+            handler = { dkv: m.r, onScroll: DKV_OnScrollPosition }
+            handler.onScroll(event)
+            for each path in m.r.nodes["0"].ext.repeatPaths
+                repeated = m.r.nodes[path]
+                if repeated.div.__repeat_source = "0/0"
+                    nested = m.r.nodes[path + "/0"]
+                    m.assertTrue(Abs(nested.kids.translation[0] + halfway) < 0.1)
+                    m.assertTrue(Abs(DKV_IndicatorPosition(m.r, nested) - 0.5) < 0.001)
+                end if
+            end for
+        end function
+
+        @it("chooses previous and next effects by physical page instance across two-page cycle ties")
+        function _()
+            for each rtl in [false, true]
+                m.r.options.rtl = rtl
+                pager = DKCM_TinyPager()
+                pager.page_transformation = { type: "slide", next_page_alpha: 0.2, previous_page_alpha: 0.4, interpolator: "linear" }
+                DKV_Render(m.r, pager)
+                rec = m.r.nodes["0"]
+                direction = 1
+                if rtl then direction = -1
+                initial = DKV_ScrollOffset(m.r, rec)
+                period = DKV_PagePeriod(rec.layout.scroll)
+                for each off in [initial, initial + period * 3, initial - period * 3]
+                    DKV_UpdatePageTransforms(m.r, rec, off)
+                    for i = 0 to 1
+                        child = m.r.nodes["0/" + i.ToStr()]
+                        distance = (DKV_ItemOffset(rec, i) + child.ext.pageLayer.translation[0] - off) * direction
+                        expectedAlpha = 1.0
+                        if distance > 0.1 then expectedAlpha = 0.2
+                        if distance < -0.1 then expectedAlpha = 0.4
+                        m.assertTrue(Abs(child.ext.pageLayer.opacity - expectedAlpha) < 0.001)
+                    end for
+                    for each path in rec.ext.repeatPaths
+                        child = m.r.nodes[path]
+                        i = 0
+                        if child.div.__repeat_source = "0/1" then i = 1
+                        shift = child.x - rec.layout.children[i].x
+                        distance = (DKV_ItemOffset(rec, i) + shift - off) * direction
+                        expectedAlpha = 1.0
+                        if distance > 0.1 then expectedAlpha = 0.2
+                        if distance < -0.1 then expectedAlpha = 0.4
+                        m.assertTrue(Abs(child.ext.repeatOuter.opacity - expectedAlpha) < 0.001)
+                    end for
+                end for
+            end for
+        end function
+
+        @it("tiles one small logical page without creating duplicate focus targets")
+        function _()
+            pager = DKCM_TinyPager()
+            pager.items = [pager.items[0]]
+            pager.items[0].actions = [{ log_id: "select", url: "https://example.com" }]
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            m.assertTrue(DKCM_PageCoverage(m.r, rec) >= rec.w - 0.1)
+            m.assertEqual(m.r.focusables.Count(), 1)
+            m.assertFalse(DKV_ScrollStep(m.r, rec, 1))
+        end function
+
+        @it("wraps an RTL infinite pager backward in physical coordinates")
+        function _()
+            m.r.options.rtl = true
+            pager = DKCM_Pager()
+            pager.infinite_scroll = true
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            before = DKV_ScrollOffset(m.r, rec)
+            DKV_SetCurrentItem(m.r, rec, -1, false)
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 2)
+            m.assertTrue(DKV_ScrollOffset(m.r, rec) > before)
+            before = DKV_ScrollOffset(m.r, rec)
+            m.assertTrue(DKV_ScrollStep(m.r, rec, 1))
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 0)
+            m.assertTrue(DKV_ScrollOffset(m.r, rec) < before)
+        end function
+
+        @it("does not trap directional focus in a single-page infinite pager")
+        function _()
+            pager = DKCM_Pager()
+            pager.infinite_scroll = true
+            pager.items = [DKRT_Box(100, 100)]
+            DKV_Render(m.r, pager)
+            m.assertFalse(DKV_ScrollStep(m.r, m.r.nodes["0"], 1))
+            m.assertFalse(DKV_ScrollStep(m.r, m.r.nodes["0"], -1))
+        end function
+
+        @it("preserves the selected wrapped page when its layout is refreshed")
+        function _()
+            pager = DKCM_Pager()
+            pager.infinite_scroll = true
+            DKV_Render(m.r, pager)
+            DKV_SetCurrentItem(m.r, m.r.nodes["0"], -1, false)
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            m.assertEqual(DKV_CurrentItem(m.r, rec), 2)
+            m.assertTrue(Abs(DKV_ScrollOffset(m.r, rec) - DKV_ItemOffset(rec, 2)) < 0.1)
+            rect = DKV_AbsRect(m.r, m.r.nodes["0/2"])
+            m.assertTrue(rect.x >= -1 and rect.x < rec.w)
+        end function
+
+        @it("wraps remote focus between actionable infinite pages")
+        function _()
+            pager = DKCM_Pager()
+            pager.infinite_scroll = true
+            for each item in pager.items
+                item.actions = [{ log_id: "select", url: "https://example.com" }]
+            end for
+            DKV_Render(m.r, pager)
+            m.assertTrue(DKV_HandleKey(m.r, "left", true))
+            m.assertEqual(m.r.focusPath, "0/2")
+            m.assertEqual(DKV_CurrentItem(m.r, m.r.nodes["0"]), 2)
+        end function
+
+        @it("interpolates next and previous slide page alpha and scale")
+        function _()
+            pager = DKCM_Pager()
+            pager.page_transformation = { type: "slide", next_page_alpha: 0.2, previous_page_alpha: 0.4, next_page_scale: 0.6, previous_page_scale: 0.8, interpolator: "linear" }
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            halfway = (DKV_ItemOffset(rec, 0) + DKV_ItemOffset(rec, 1)) / 2
+            DKV_UpdatePageTransforms(m.r, rec, halfway)
+            m.assertTrue(Abs(m.r.nodes["0/0"].ext.pageLayer.opacity - 0.7) < 0.001)
+            m.assertTrue(Abs(m.r.nodes["0/1"].ext.pageLayer.opacity - 0.6) < 0.001)
+            m.assertTrue(Abs(m.r.nodes["0/0"].ext.pageLayer.scale[0] - 0.9) < 0.001)
+            m.assertTrue(Abs(m.r.nodes["0/1"].ext.pageLayer.scale[0] - 0.8) < 0.001)
+        end function
+
+        @it("pins the covered overlap page and reverses the stacking order")
+        function _()
+            pager = DKCM_Pager()
+            pager.page_transformation = { type: "overlap" }
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            halfway = (DKV_ItemOffset(rec, 0) + DKV_ItemOffset(rec, 1)) / 2
+            DKV_UpdatePageTransforms(m.r, rec, halfway)
+            m.assertTrue(Abs(m.r.nodes["0/0"].x - rec.layout.children[0].x - halfway) < 0.001)
+            m.assertEqual(rec.kids.getChild(2).id, m.r.nodes["0/2"].ext.pageLayer.id)
+            rec.div.page_transformation.reversed_stacking_order = true
+            DKV_UpdatePageTransforms(m.r, rec, halfway)
+            m.assertTrue(Abs(m.r.nodes["0/1"].x - rec.layout.children[1].x + halfway) < 0.001)
+            m.assertEqual(rec.kids.getChild(2).id, m.r.nodes["0/0"].ext.pageLayer.id)
+        end function
+
+        @it("uses snap progress rather than each page's width for content-sized page effects")
+        function _()
+            pager = DKCM_Pager()
+            pager.items = [DKRT_Box(100, 100), DKRT_Box(300, 100), DKRT_Box(100, 100)]
+            pager.layout_mode = { type: "wrap_content" }
+            pager.page_transformation = { type: "slide", next_page_alpha: 0.2, previous_page_alpha: 0.4, interpolator: "linear" }
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            DKV_UpdatePageTransforms(m.r, rec, (DKV_ItemOffset(rec, 0) + DKV_ItemOffset(rec, 1)) / 2)
+            m.assertTrue(Abs(m.r.nodes["0/0"].ext.pageLayer.opacity - 0.7) < 0.001)
+            m.assertTrue(Abs(m.r.nodes["0/1"].ext.pageLayer.opacity - 0.6) < 0.001)
+        end function
+
+        @it("keeps page transformations independent of a child's own animated properties")
+        function _()
+            pager = DKCM_Pager()
+            pager.infinite_scroll = true
+            pager.page_transformation = { type: "slide", next_page_alpha: 0.2, previous_page_scale: 0.8 }
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            child = m.r.nodes["0/0"]
+            child.group.translation = [5.0, 7.0]
+            child.group.scale = [0.9, 0.9]
+            child.group.opacity = 0.6
+            DKV_UpdatePageTransforms(m.r, rec, (DKV_ItemOffset(rec, 0) + DKV_ItemOffset(rec, 1)) / 2)
+            m.assertEqual(child.group.translation, [5.0, 7.0])
+            m.assertEqual(child.group.scale, [0.9, 0.9])
+            m.assertTrue(Abs(child.group.opacity - 0.6) < 0.001)
+            m.assertTrue(child.group.getParent().isSameNode(child.ext.pageLayer))
+        end function
+
+        @it("crossfades both scale indicator dots while a page is moving")
+        function _()
+            indicator = { type: "indicator", pager_id: "p", animation: "scale" }
+            DKV_Render(m.r, DKRT_Column([DKCM_Pager(), indicator]))
+            pager = m.r.nodes["0/0"]
+            rec = m.r.nodes["0/1"]
+            layer = DKV_TypeLayer(rec)
+            m.assertEqual(layer.getChildCount(), 3)
+            halfway = (DKV_ItemOffset(pager, 0) + DKV_ItemOffset(pager, 1)) / 2
+            DKV_UpdatePageTransforms(m.r, pager, halfway)
+            DKV_UpdateIndicator(m.r, rec)
+            m.assertEqual(layer.getChildCount(), 5)
+            m.assertTrue(Abs(layer.getChild(0).opacity - 0.5) < 0.001)
+            m.assertTrue(Abs(layer.getChild(1).opacity - 0.5) < 0.001)
+        end function
+
+        @it("tracks fractional indicator position across the infinite seam")
+        function _()
+            pager = DKCM_Pager()
+            pager.infinite_scroll = true
+            DKV_Render(m.r, pager)
+            rec = m.r.nodes["0"]
+            stride = DKV_PagePeriod(rec.layout.scroll) / 3
+            DKV_UpdatePageTransforms(m.r, rec, -stride / 2)
+            m.assertTrue(Abs(DKV_IndicatorPosition(m.r, rec) - 2.5) < 0.001)
+            m.assertTrue(Abs(DKV_IndicatorWeight(0, 2.5, 3) - 0.5) < 0.001)
+        end function
+
+        @it("renders an extended worm and a sliding unextended active marker")
+        function _()
+            indicator = { type: "indicator", pager_id: "p", animation: "worm", active_shape: { type: "rounded_rectangle", item_width: { type: "fixed", value: 10 }, item_height: { type: "fixed", value: 10 }, corner_radius: { type: "fixed", value: 0 } }, inactive_shape: { type: "rounded_rectangle", item_width: { type: "fixed", value: 10 }, item_height: { type: "fixed", value: 10 }, corner_radius: { type: "fixed", value: 0 } } }
+            DKV_Render(m.r, DKRT_Column([DKCM_Pager(), indicator]))
+            pager = m.r.nodes["0/0"]
+            rec = m.r.nodes["0/1"]
+            halfway = (DKV_ItemOffset(pager, 0) + DKV_ItemOffset(pager, 1)) / 2
+            DKV_UpdatePageTransforms(m.r, pager, halfway)
+            bounds = DKV_WormBounds(DKV_IndicatorPosition(m.r, pager))
+            m.assertTrue(bounds.finish - bounds.start > 0.9)
+            DKV_UpdateIndicator(m.r, rec)
+            wormWidth = DKCM_MaxWidth(DKV_TypeLayer(rec))
+            rec.div.animation = "slider"
+            DKV_UpdateIndicator(m.r, rec)
+            m.assertTrue(wormWidth > DKCM_MaxWidth(DKV_TypeLayer(rec)))
+        end function
+
+        @it("samples cubic vector animation curves instead of falling back to linear")
+        function _()
+            node = CreateObject("roSGNode", "Group")
+            m.r.root.appendChild(node)
+            anim = DKV_StartAnim(m.r, "curve", node, "translation", [0.0, 0.0], [80.0, 160.0], 1, 0, DKV_Easing("ease_in"), invalid)
+            interp = anim.getChild(0)
+            m.assertEqual(interp.keyValue.Count(), 121)
+            midpoint = interp.keyValue[60]
+            m.assertTrue(Abs(midpoint[0] - 10) < 0.001)
+            m.assertTrue(Abs(midpoint[1] - 20) < 0.001)
+        end function
+
+        @it("animates worm and slider markers in stretched indicator placement")
+        function _()
+            indicator = { type: "indicator", pager_id: "p", animation: "worm", items_placement: { type: "stretch", max_visible_items: 3 } }
+            DKV_Render(m.r, DKRT_Column([DKCM_Pager(), indicator]))
+            pager = m.r.nodes["0/0"]
+            rec = m.r.nodes["0/1"]
+            halfway = (DKV_ItemOffset(pager, 0) + DKV_ItemOffset(pager, 1)) / 2
+            DKV_UpdatePageTransforms(m.r, pager, halfway)
+            DKV_UpdateIndicator(m.r, rec)
+            wormWidth = DKCM_MaxWidth(DKV_TypeLayer(rec))
+            rec.div.animation = "slider"
+            DKV_UpdateIndicator(m.r, rec)
+            m.assertTrue(wormWidth > DKCM_MaxWidth(DKV_TypeLayer(rec)))
+        end function
+
+        @it("distinguishes ease and spring renderer curves from cubic fallbacks")
+        function _()
+            node = CreateObject("roSGNode", "Group")
+            m.r.root.appendChild(node)
+            easeAnim = DKV_StartAnim(m.r, "ease", node, "opacity", 0.0, 1.0, 1, 0, DKV_Easing("ease"), invalid)
+            springAnim = DKV_StartAnim(m.r, "spring", node, "opacity", 0.0, 1.0, 1, 0, DKV_Easing("spring"), invalid)
+            m.assertTrue(Abs(easeAnim.getChild(0).keyValue[60] - 0.8122) < 0.001)
+            m.assertTrue(Abs(springAnim.getChild(0).keyValue[60] - 0.8517) < 0.001)
+            m.assertTrue(Abs(springAnim.getChild(0).keyValue[60] - 0.875) > 0.01)
+        end function
+
+        @it("applies zero-duration transitions synchronously")
+        function _()
+            node = CreateObject("roSGNode", "Group")
+            result = DKV_StartAnim(m.r, "instant", node, "opacity", 0.0, 0.8, 0, 0, "linear", invalid)
+            m.assertInvalid(result)
+            m.assertTrue(Abs(node.opacity - 0.8) < 0.001)
+            m.assertInvalid(m.r.anims["instant"])
+        end function
+
+        @it("slides to its immediate parent edge rather than the screen edge")
+        function _()
+            child = DKRT_Box(20, 20)
+            child.transition_in = { type: "slide", edge: "right" }
+            parent = DKRT_Box(200, 200)
+            parent.type = "container"
+            parent.items = [child]
+            DKV_Render(m.r, parent)
+            rec = m.r.nodes["0/0"]
+            DKV_RunTransitionIn(m.r, rec)
+            anim = m.r.anims[rec.uid + ":tr0"]
+            m.assertTrue(Abs(anim.getChild(0).keyValue[0][0] - m.r.nodes["0"].w) < 0.001)
+        end function
+
+        @it("interpolates real width height clipping and match-parent child bounds")
+        function _()
+            div = DKCM_BoundsBox(100, 60)
+            DKV_Render(m.r, div)
+            rec = m.r.nodes["0"]
+            old = { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+            DKV_Render(m.r, DKCM_BoundsBox(200, 120))
+            rec = m.r.nodes["0"]
+            DKV_RunTransitionChange(m.r, rec, old)
+            m.assertEqual(rec.w, 150)
+            m.assertEqual(rec.h, 90)
+            DKV_ApplyBoundsProgress(m.r, rec.uid, 0.5)
+            m.assertEqual(rec.w, 225)
+            m.assertEqual(rec.h, 135)
+            m.assertTrue(Abs(DKCM_MaxWidth(rec.deco) - 225) < 0.1)
+            m.assertEqual(Int(rec.content.clippingRect.width), 225)
+            m.assertEqual(Int(rec.content.clippingRect.height), 135)
+            m.assertEqual(m.r.nodes["0/0"].w, 225)
+            m.assertEqual(m.r.nodes["0/0"].h, 135)
+            m.assertEqual(rec.group.scale, [1.0, 1.0])
+            anim = m.r.anims[rec.uid + ":chg"]
+            DKV_FinishAnim(m.r, anim)
+            m.assertEqual(rec.w, 300)
+            m.assertEqual(rec.h, 180)
+            m.assertInvalid(m.r.boundsTransitions[rec.uid])
+        end function
+
+        @it("starts bounds interpolation automatically for width-only and height-only layout changes")
+        function _()
+            DKV_Render(m.r, DKCM_BoundsBox(100, 60))
+            m.r.options.animations = true
+            DKV_Render(m.r, DKCM_BoundsBox(200, 60))
+            rec = m.r.nodes["0"]
+            m.assertEqual(rec.w, 150)
+            m.assertNotInvalid(m.r.boundsTransitions[rec.uid])
+            DKV_FinishAnim(m.r, m.r.anims[rec.uid + ":chg"])
+            m.assertEqual(rec.w, 300)
+            DKV_Render(m.r, DKCM_BoundsBox(200, 120))
+            m.assertEqual(rec.h, 90)
+            DKV_FinishAnim(m.r, m.r.anims[rec.uid + ":chg"])
+            m.assertEqual(rec.h, 180)
+        end function
+
+        @it("handles zero-sized endpoints without dividing by zero or exposing unclipped content")
+        function _()
+            DKV_Render(m.r, DKCM_BoundsBox(0, 0))
+            rec = m.r.nodes["0"]
+            old = { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+            DKV_Render(m.r, DKCM_BoundsBox(100, 60))
+            DKV_RunTransitionChange(m.r, rec, old)
+            m.assertFalse(rec.group.visible)
+            DKV_ApplyBoundsProgress(m.r, rec.uid, 0.5)
+            m.assertEqual(rec.w, 75)
+            m.assertEqual(rec.h, 45)
+            m.assertTrue(rec.group.visible)
+            m.assertEqual(rec.group.scale, [1.0, 1.0])
+        end function
+
+        @it("remeasures text as bounds change instead of scaling final glyphs")
+        function _()
+            div = DKCM_BoundsBox(40, 100)
+            div.items = [{ type: "text", text: "one one one one", font_size: 12 }]
+            DKV_Render(m.r, div)
+            rec = m.r.nodes["0"]
+            old = { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+            div = DKCM_BoundsBox(160, 100)
+            div.items = [{ type: "text", text: "one one one one", font_size: 12 }]
+            DKV_Render(m.r, div)
+            rec = m.r.nodes["0"]
+            DKV_RunTransitionChange(m.r, rec, old)
+            initialLines = m.r.nodes["0/0"].ext.textFlow.lines.Count()
+            DKV_ApplyBoundsProgress(m.r, rec.uid, 0.5)
+            m.assertEqual(m.r.nodes["0/0"].w, 150)
+            m.assertTrue(m.r.nodes["0/0"].ext.textFlow.lines.Count() < initialLines)
+            m.assertEqual(m.r.nodes["0/0"].group.scale, [1.0, 1.0])
+        end function
+
+        @it("restarts bounds transitions from current geometry and ignores stale completions")
+        function _()
+            DKV_Render(m.r, DKCM_BoundsBox(100, 60))
+            rec = m.r.nodes["0"]
+            old = { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+            DKV_Render(m.r, DKCM_BoundsBox(200, 120))
+            DKV_RunTransitionChange(m.r, rec, old)
+            stale = m.r.anims[rec.uid + ":chg"]
+            DKV_ApplyBoundsProgress(m.r, rec.uid, 0.5)
+            old = { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+            DKV_Render(m.r, DKCM_BoundsBox(50, 20))
+            DKV_RunTransitionChange(m.r, rec, old)
+            current = m.r.anims[rec.uid + ":chg"]
+            DKV_FinishAnim(m.r, stale)
+            m.assertTrue(m.r.anims[rec.uid + ":chg"].isSameNode(current))
+            m.assertEqual(rec.w, 225)
+            DKV_ApplyBoundsProgress(m.r, rec.uid, 0.5)
+            m.assertEqual(rec.w, 150)
+            DKV_FinishAnim(m.r, current)
+            m.assertEqual(rec.w, 75)
+            m.assertEqual(rec.h, 30)
+        end function
+
+        @it("cancels obsolete bounds drivers after a non-animated external update")
+        function _()
+            DKV_Render(m.r, DKCM_BoundsBox(100, 60))
+            rec = m.r.nodes["0"]
+            old = { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+            DKV_Render(m.r, DKCM_BoundsBox(200, 120))
+            DKV_RunTransitionChange(m.r, rec, old)
+            DKV_Render(m.r, DKCM_BoundsBox(20, 20))
+            DKV_ApplyBoundsProgress(m.r, rec.uid, 0.9)
+            m.assertEqual(rec.w, 30)
+            m.assertEqual(rec.h, 30)
+            m.assertInvalid(m.r.boundsTransitions[rec.uid])
+            m.assertInvalid(m.r.anims[rec.uid + ":chg"])
+        end function
+    end class
+end namespace
+
+function DKCM_Pager() as object
+    return { type: "pager", id: "p", item_spacing: 0, items: [DKRT_Box(100, 100), DKRT_Box(100, 100), DKRT_Box(100, 100)], layout_mode: { type: "percentage", page_width: { value: 100 } } }
+end function
+
+function DKCM_MaxWidth(node as object) as dynamic
+    width = 0.0
+    if node.hasField("width") then width = node.getField("width")
+    for i = 0 to node.getChildCount() - 1
+        width = DKL_Max(width, DKCM_MaxWidth(node.getChild(i)))
+    end for
+    return width
+end function
+
+function DKCM_TinyPager() as object
+    items = [
+        { type: "separator", width: { type: "match_parent" }, height: { type: "match_parent" } }
+        { type: "separator", width: { type: "match_parent" }, height: { type: "match_parent" } }
+    ]
+    return { type: "pager", id: "p", height: { type: "fixed", value: 100 }, infinite_scroll: true, items: items, layout_mode: { type: "percentage", page_width: { value: 10 } } }
+end function
+
+function DKCM_PageCoverage(r as object, rec as object) as dynamic
+    rects = []
+    paths = []
+    for each child in rec.layout.children
+        paths.Push(child.path)
+    end for
+    for each path in rec.ext.repeatPaths
+        paths.Push(path)
+    end for
+    for each path in paths
+        child = r.nodes[path]
+        start = child.x - DKV_ScrollOffset(r, rec)
+        size = child.w
+        if rec.layout.scroll.vertical
+            start = child.y - DKV_ScrollOffset(r, rec)
+            size = child.h
+        end if
+        rects.Push({ start: start, finish: start + size })
+    end for
+    for i = 1 to rects.Count() - 1
+        j = i
+        while j > 0 and rects[j].start < rects[j - 1].start
+            rect = rects[j]
+            rects[j] = rects[j - 1]
+            rects[j - 1] = rect
+            j = j - 1
+        end while
+    end for
+    covered = 0.0
+    for each rect in rects
+        if rect.start <= covered + 0.1 then covered = DKL_Max(covered, rect.finish)
+    end for
+    return covered
+end function
+
+function DKCM_BoundsBox(width as integer, height as integer) as object
+    return {
+        type: "container"
+        width: { type: "fixed", value: width }
+        height: { type: "fixed", value: height }
+        background: [{ type: "solid", color: "#FF112233" }]
+        transition_change: { type: "change_bounds", duration: 200, interpolator: "linear" }
+        items: [{ type: "separator", width: { type: "match_parent" }, height: { type: "match_parent" } }]
+    }
+end function

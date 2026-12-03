@@ -1,0 +1,271 @@
+' Standard functions: conversions, variable getters, decimalFormat (port of funcs/std.ts).
+
+sub DKE_RegisterStd(reg as object)
+    for each t in ["integer", "number", "boolean", "color", "url", "string", "array", "dict"]
+        DKE_RegBoth(reg, "toString", [t], DKE_FnToString)
+    end for
+    DKE_RegFunc(reg, "toNumber", ["integer"], DKE_FnToNumber)
+    DKE_RegFunc(reg, "toNumber", ["string"], DKE_FnToNumber)
+    DKE_RegFunc(reg, "toInteger", ["number"], DKE_FnToIntegerNumber)
+    DKE_RegFunc(reg, "toInteger", ["string"], DKE_FnToIntegerString)
+    DKE_RegFunc(reg, "toInteger", ["boolean"], DKE_FnToIntegerBoolean)
+    DKE_RegFunc(reg, "toBoolean", ["integer"], DKE_FnToBooleanInteger)
+    DKE_RegFunc(reg, "toBoolean", ["string"], DKE_FnToBooleanString)
+    DKE_RegFunc(reg, "toColor", ["string"], DKE_FnToColor)
+    DKE_RegFunc(reg, "toUrl", ["string"], DKE_FnToUrl)
+    DKE_RegFunc(reg, "encodeUri", ["string"], DKE_FnEncodeUri)
+    DKE_RegFunc(reg, "decodeUri", ["string"], DKE_FnDecodeUri)
+    DKE_RegFunc(reg, "getIntegerValue", ["string", "integer"], DKE_FnGetValue)
+    DKE_RegFunc(reg, "getNumberValue", ["string", "number"], DKE_FnGetValue)
+    DKE_RegFunc(reg, "getBooleanValue", ["string", "boolean"], DKE_FnGetValue)
+    DKE_RegFunc(reg, "getStringValue", ["string", "string"], DKE_FnGetValue)
+    DKE_RegFunc(reg, "getColorValue", ["string", "color"], DKE_FnGetColorValue)
+    DKE_RegFunc(reg, "getColorValue", ["string", "string"], DKE_FnGetColorValue)
+    DKE_RegFunc(reg, "getUrlValue", ["string", "url"], DKE_FnGetUrlValue)
+    DKE_RegFunc(reg, "getUrlValue", ["string", "string"], DKE_FnGetUrlValue)
+    for each sig in [["integer", "string"], ["number", "string"], ["integer", "string", "string"], ["number", "string", "string"]]
+        DKE_RegBoth(reg, "decimalFormat", sig, DKE_FnDecimalFormat)
+    end for
+end sub
+
+function DKE_FnToString(ec as object, args as object) as object
+    return DKE_Str(DKE_ValToString(args[0], true))
+end function
+
+' JavaScript whitespace for String#trim (ASCII + common Unicode spaces).
+function DKE_IsJsSpace(ch as string) as boolean
+    c = Asc(ch)
+    if c = 32 or (c >= 9 and c <= 13) or c = 160 or c = 5760 or (c >= 8192 and c <= 8202) then return true
+    return c = 8232 or c = 8233 or c = 8239 or c = 8287 or c = 12288 or c = 65279
+end function
+
+function DKE_JsTrim(s as string, trimStart = true as boolean, trimEnd = true as boolean) as string
+    chars = s.Split("")
+    a = 0
+    b = chars.Count() - 1
+    if trimStart
+        while a <= b and DKE_IsJsSpace(chars[a])
+            a = a + 1
+        end while
+    end if
+    if trimEnd
+        while b >= a and DKE_IsJsSpace(chars[b])
+            b = b - 1
+        end while
+    end if
+    out = ""
+    for i = a to b
+        out = out + chars[i]
+    end for
+    return out
+end function
+
+' Digit value of a radix-prefixed literal body; invalid when malformed.
+function DKE_ParseRadixDigits(s as string, radix as integer) as dynamic
+    if s = "" then return invalid
+    digits = []
+    for i = 1 to Len(s)
+        d = DKE_HexDigit(Mid(s, i, 1))
+        if d < 0 or d >= radix then return invalid
+        digits.Push(d)
+    end for
+    return digits
+end function
+
+' JavaScript Number(string). Returns a Double (NaN when not convertible).
+function DKE_JsStringToNumber(str as string) as double
+    s = DKE_JsTrim(str)
+    if s = "" then return 0#
+    if s = "Infinity" or s = "+Infinity" then return DK_Inf()
+    if s = "-Infinity" then return -DK_Inf()
+    pfx = LCase(Left(s, 2))
+    radix = 0
+    if pfx = "0x" then radix = 16
+    if pfx = "0o" then radix = 8
+    if pfx = "0b" then radix = 2
+    if radix > 0
+        digits = DKE_ParseRadixDigits(Mid(s, 3), radix)
+        if digits = invalid then return DK_NaN()
+        r# = 0#
+        for each d in digits
+            r# = r# * radix + d
+        end for
+        return r#
+    end if
+    rx = CreateObject("roRegex", "^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$", "")
+    if not rx.IsMatch(s) then return DK_NaN()
+    v = DK_ParseDouble(s)
+    if v = invalid then return DK_NaN()
+    return v
+end function
+
+function DKE_FnToNumber(ec as object, args as object) as object
+    a = args[0]
+    if a.t = "integer" then return DKE_Num(a.v)
+    num# = DKE_JsStringToNumber(a.v)
+    if not DK_IsFinite(num#) or a.v = ""
+        throw DKE_Error("Unable to convert value to Number.")
+    end if
+    return DKE_Num(num#)
+end function
+
+function DKE_FnToIntegerNumber(ec as object, args as object) as object
+    v# = args[0].v
+    if v# <> v# or not DKE_DoubleFitsLong(v#) then throw DKE_Error("Unable to convert value to Integer.")
+    return DKE_Int(DK_Trunc(v#))
+end function
+
+' JavaScript BigInt(string) followed by an int64 range check; invalid on failure.
+function DKE_JsStringToLong(str as string) as dynamic
+    s = DKE_JsTrim(str)
+    if s = "" then return 0&
+    pfx = LCase(Left(s, 2))
+    radix = 0
+    if pfx = "0x" then radix = 16
+    if pfx = "0o" then radix = 8
+    if pfx = "0b" then radix = 2
+    if radix > 0
+        digits = DKE_ParseRadixDigits(Mid(s, 3), radix)
+        if digits = invalid then return invalid
+        r = 0&
+        for each d in digits
+            r = DK_MulLong(r, radix)
+            if r = invalid then return invalid
+            r = DK_AddLong(r, d)
+            if r = invalid then return invalid
+        end for
+        return r
+    end if
+    return DKE_ParseLongStrict(s)
+end function
+
+function DKE_FnToIntegerString(ec as object, args as object) as object
+    v = DKE_JsStringToLong(args[0].v)
+    if v = invalid then throw DKE_Error("Unable to convert value to Integer.")
+    return DKE_Int(v)
+end function
+
+function DKE_FnToIntegerBoolean(ec as object, args as object) as object
+    if args[0].v then return DKE_Int(1)
+    return DKE_Int(0)
+end function
+
+function DKE_FnToBooleanInteger(ec as object, args as object) as object
+    v = args[0].v
+    if v = 1 then return DKE_Bool(true)
+    if v = 0 then return DKE_Bool(false)
+    throw DKE_Error("Unable to convert value to Boolean.")
+end function
+
+function DKE_FnToBooleanString(ec as object, args as object) as object
+    v = args[0].v
+    if v = "true" then return DKE_Bool(true)
+    if v = "false" then return DKE_Bool(false)
+    throw DKE_Error("Unable to convert value to Boolean.")
+end function
+
+function DKE_FnToColor(ec as object, args as object) as object
+    return DKE_Val("color", DKE_TransformColor(args[0].v))
+end function
+
+function DKE_FnToUrl(ec as object, args as object) as object
+    DKE_CheckUrl(args[0].v)
+    return DKE_Val("url", args[0].v)
+end function
+
+function DKE_FnEncodeUri(ec as object, args as object) as object
+    try
+        return DKE_Str(args[0].v.EncodeUriComponent())
+    catch e
+        throw DKE_Error("Unable to encodeUri string.")
+    end try
+end function
+
+function DKE_FnDecodeUri(ec as object, args as object) as object
+    s = args[0].v
+    if not DKE_IsValidPercentEncoding(s) then throw DKE_Error("Unable to decodeUri string.")
+    try
+        return DKE_Str(s.DecodeUriComponent())
+    catch e
+        throw DKE_Error("Unable to decodeUri string.")
+    end try
+end function
+
+' Checks that every %XX sequence is well-formed and forms valid UTF-8.
+function DKE_IsValidPercentEncoding(s as string) as boolean
+    n = Len(s)
+    i = 1
+    while i <= n
+        if Mid(s, i, 1) = "%"
+            if i + 2 > n then return false
+            h1 = DKE_HexDigit(Mid(s, i + 1, 1))
+            h2 = DKE_HexDigit(Mid(s, i + 2, 1))
+            if h1 < 0 or h2 < 0 then return false
+            b = h1 * 16 + h2
+            cont = 0
+            if b >= 128
+                if b >= 194 and b <= 223
+                    cont = 1
+                else if b >= 224 and b <= 239
+                    cont = 2
+                else if b >= 240 and b <= 244
+                    cont = 3
+                else
+                    return false
+                end if
+            end if
+            i = i + 3
+            for k = 1 to cont
+                if i + 2 > n or Mid(s, i, 1) <> "%" then return false
+                h1 = DKE_HexDigit(Mid(s, i + 1, 1))
+                h2 = DKE_HexDigit(Mid(s, i + 2, 1))
+                if h1 < 0 or h2 < 0 then return false
+                b2 = h1 * 16 + h2
+                if b2 < 128 or b2 > 191 then return false
+                i = i + 3
+            end for
+        else
+            i = i + 1
+        end if
+    end while
+    return true
+end function
+
+' Looks up a context variable (custom-function args when evaluating a function body).
+function DKE_LookupVar(ec as object, name as string) as dynamic
+    if ec.vars <> invalid then return ec.vars[name]
+    return ec.user.getVariable(name)
+end function
+
+function DKE_GetValueForced(ec as object, args as object, t as string) as object
+    variable = DKE_LookupVar(ec, args[0].v)
+    if variable <> invalid and variable.t = t
+        value = variable.v
+    else
+        value = args[1].v
+    end if
+    if t = "color"
+        value = DKE_TransformColor(value)
+    else if t = "url"
+        DKE_CheckUrl(value)
+    end if
+    return DKE_Val(t, value)
+end function
+
+function DKE_FnGetValue(ec as object, args as object) as object
+    return DKE_GetValueForced(ec, args, args[1].t)
+end function
+
+function DKE_FnGetColorValue(ec as object, args as object) as object
+    return DKE_GetValueForced(ec, args, "color")
+end function
+
+function DKE_FnGetUrlValue(ec as object, args as object) as object
+    return DKE_GetValueForced(ec, args, "url")
+end function
+
+function DKE_FnDecimalFormat(ec as object, args as object) as object
+    locale = ""
+    if args.Count() > 2 then locale = args[2].v
+    return DKE_Str(DKE_DecimalFormat(args[0], args[1].v, locale))
+end function

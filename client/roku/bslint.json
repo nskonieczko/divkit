@@ -1,0 +1,18 @@
+{
+  "rules": {
+    "assign-all-paths": "error",
+    "unsafe-path-loop": "error",
+    "unsafe-iterators": "error",
+    "unreachable-code": "info",
+    "case-sensitivity": "off",
+    "unused-variable": "warn",
+    "consistent-return": "error",
+    "named-function-style": "off",
+    "anon-function-style": "off",
+    "type-annotations": "off",
+    "no-print": "off",
+    "no-todo": "off",
+    "eol-last": "off",
+    "color-format": "off"
+  }
+}

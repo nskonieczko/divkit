@@ -1,0 +1,71 @@
+function DKR_CreateGlobalVariables(variables as object) as object
+    globals = {
+        definitions: DK_Dict(), vars: DK_Dict(), cards: DK_Dict(), nextCard: 0, parent: invalid, isGlobalController: true,
+        getVariable: DKR_GlobalGet, setVariable: DKR_GlobalSet, addVariable: DKR_GlobalAdd,
+        importValues: DKR_GlobalImport
+    }
+    for each variable in variables
+        globals.addVariable(variable)
+    end for
+    return globals
+end function
+
+sub DKR_GlobalAdd(variable as object)
+    if not DK_IsString(variable.name) then throw DKE_Error("Global variable requires a name")
+    if m.definitions.DoesExist(variable.name) then throw DKE_Error("Global variable already exists: " + variable.name)
+    value = DKR_Convert(variable.type, variable.value, false)
+    if value.t = "error" then throw DKE_Error(value.v)
+    m.definitions[variable.name] = { name: variable.name, type: variable.type }
+    m.vars[variable.name] = value
+    DKR_GlobalNotify(m, variable.name)
+end sub
+
+function DKR_GlobalGet(name as string) as dynamic
+    return m.vars[name]
+end function
+
+sub DKR_GlobalSet(name as string, value as dynamic)
+    definition = m.definitions[name]
+    if definition = invalid then throw DKE_Error("Cannot find global variable: " + name)
+    typed = DKR_Convert(definition.type, value, false)
+    if typed.t = "error" then throw DKE_Error(typed.v)
+    if DK_JsonStringify(typed) = DK_JsonStringify(m.vars[name]) then return
+    m.vars[name] = typed
+    DKR_GlobalNotify(m, name)
+end sub
+
+sub DKR_GlobalImport(values as object)
+    staged = DK_Dict()
+    changed = []
+    for each name in values.Keys()
+        entry = values[name]
+        typed = DKR_Convert(entry.type, entry.value, false)
+        if typed.t = "error" then throw DKE_Error(typed.v)
+        existing = m.definitions[name]
+        if existing <> invalid and existing.type <> typed.t then throw DKE_Error("Global variable type cannot change: " + name)
+        staged[name] = typed
+        if DK_JsonStringify(typed) <> DK_JsonStringify(m.vars[name]) then changed.Push(name)
+    end for
+    for each name in changed
+        m.definitions[name] = { name: name, type: staged[name].t }
+        m.vars[name] = staged[name]
+    end for
+    for each name in changed
+        DKR_GlobalNotify(m, name)
+    end for
+end sub
+
+sub DKR_GlobalNotify(globals as object, name as string)
+    cards = []
+    for each id in globals.cards.Keys()
+        cards.Push(globals.cards[id])
+    end for
+    for each card in cards
+        card.revision++
+        if not card.loading
+            DKR_CheckTriggers(card, false)
+            if DK_IsDict(card.host) and card.host.invalidate <> invalid then card.host.invalidate()
+        end if
+    end for
+    if globals.onChange <> invalid then globals.onChange(name, globals.vars[name])
+end sub

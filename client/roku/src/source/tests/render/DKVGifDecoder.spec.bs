@@ -1,0 +1,305 @@
+import "pkg:/components/divkit/render/DKVGifDecoder.bs"
+import "pkg:/components/divkit/host/DKVGifTask.bs"
+
+' Original fixtures were encoded independently with omggif. The 128x128
+' grayscale fixture uses a seeded LCG (123456789, 1664525, 1013904223).
+namespace tests
+
+    @suite("DKV GIF decoder")
+    class DKVGifDecoderTests extends rooibos.BaseTestSuite
+
+        private renderer
+
+        protected override function afterEach()
+            if m.renderer <> invalid then DKV_Destroy(m.renderer)
+            m.renderer = invalid
+        end function
+
+        private function fixture(name as string) as object
+            bytes = CreateObject("roByteArray")
+            bytes.ReadFile("pkg:/source/tests/render/fixtures/gif/" + name + ".gif")
+            return bytes
+        end function
+
+        private function decode(name as string) as object
+            result = DKVG_Decode(m.fixture(name))
+            m.assertTrue(result.ok, result.error)
+            return result
+        end function
+
+        @describe("GIF87a and GIF89a frame composition")
+
+        @it("decodes a global palette and defaults an absent loop extension to one play")
+        function _()
+            decoded = m.decode("global")
+            m.assertEqual(decoded.width, 2)
+            m.assertEqual(decoded.height, 1)
+            m.assertEqual(decoded.loopCount, 1)
+            m.assertEqual(decoded.frames.Count(), 1)
+            m.assertEqual(decoded.frames[0].duration, 100)
+            m.assertEqual(decoded.frames[0].pixels.ToHexString(), "FF0000FF00FF00FF")
+        end function
+
+        @it("composites local palettes transparent indexes and offset rectangles")
+        function _()
+            decoded = m.decode("local-transparent")
+            m.assertEqual(decoded.frames[0].pixels.ToHexString(), "FF0000FFFF0000FFFF0000FF")
+            m.assertEqual(decoded.frames[1].pixels.ToHexString(), "FF0000FFFF0000FFFFFF00FF")
+            m.assertEqual(decoded.frames[1].duration, 70)
+        end function
+
+        @it("clears disposal two rectangles to transparent before drawing the next frame")
+        function _()
+            decoded = m.decode("disposal-background")
+            m.assertEqual(decoded.frames[1].pixels.ToHexString(), "FF0000FF00FF00FFFF0000FF")
+            m.assertEqual(decoded.frames[2].pixels.ToHexString(), "FF0000FF000000000000FFFF")
+        end function
+
+        @it("restores the global background for opaque disposal two rectangles")
+        function _()
+            decoded = m.decode("disposal-opaque")
+            m.assertEqual(decoded.frames[2].pixels.ToHexString(), "FF0000FF000000FF0000FFFF")
+        end function
+
+        @it("restores the saved canvas for disposal three without changing prior outputs")
+        function _()
+            decoded = m.decode("disposal-previous")
+            m.assertEqual(decoded.frames[0].pixels.ToHexString(), "FF0000FFFF0000FFFF0000FF")
+            m.assertEqual(decoded.frames[1].pixels.ToHexString(), "FF0000FF00FF00FFFF0000FF")
+            m.assertEqual(decoded.frames[2].pixels.ToHexString(), "FF0000FFFF0000FF0000FFFF")
+        end function
+
+        @it("maps all four interlace passes back to logical row order")
+        function _()
+            decoded = m.decode("interlaced")
+            m.assertEqual(decoded.frames[0].pixels.ToHexString(), "FF0000FF00FF00FF0000FFFFFF0000FF00FF00FF0000FFFFFF0000FF00FF00FF")
+        end function
+
+        @it("converts Netscape repeat counts into finite and infinite total plays")
+        function _()
+            finite = m.decode("loop-finite")
+            m.assertEqual(finite.loopCount, 3)
+            m.assertEqual(finite.frames[0].duration, 20)
+            m.assertEqual(finite.frames[1].duration, 50)
+            m.assertEqual(m.decode("loop-infinite").loopCount, 0)
+        end function
+
+        @it("grows the LZW dictionary through twelve bits and subsequent clear codes")
+        function _()
+            decoded = m.decode("lzw-growth")
+            m.assertEqual(decoded.frames[0].pixels.Count(), 65536)
+            m.assertEqual(decoded.frames[0].pixels.GetCRC32(), &h1B632D47)
+        end function
+
+        @it("streams each full canvas into a sink rather than retaining decoded RGBA frames")
+        function _()
+            sink = { checksums: [], writeFrame: DKVG_TestSink }
+            decoded = DKVG_Decode(m.fixture("disposal-previous"), invalid, sink)
+            m.assertTrue(decoded.ok, decoded.error)
+            m.assertEqual(sink.checksums.Count(), 3)
+            m.assertEqual(decoded.frames[2].uri, "tmp:/frame_2.png")
+            m.assertInvalid(decoded.frames[2].pixels)
+            m.assertNotEqual(sink.checksums[1], sink.checksums[2])
+        end function
+
+        @describe("resource limits and malformed streams")
+
+        @it("rejects malformed headers and missing trailers without exposing partial frames")
+        function _()
+            bytes = m.fixture("global")
+            bytes[0] = 0
+            m.assertFalse(DKVG_Decode(bytes).ok)
+            bytes = m.fixture("disposal-previous")
+            truncated = CreateObject("roByteArray")
+            for i = 0 to bytes.Count() - 2
+                truncated.Push(bytes[i])
+            end for
+            result = DKVG_Decode(truncated)
+            m.assertFalse(result.ok)
+            m.assertEqual(result.frames.Count(), 0)
+            m.assertEqual(result.error, "truncated_gif")
+        end function
+
+        @it("enforces input canvas frame and aggregate decoded byte limits")
+        function _()
+            m.assertEqual(DKVG_Decode(m.fixture("global"), { maxInputBytes: 10 }).error, "gif_input_limit")
+            m.assertEqual(DKVG_Decode(m.fixture("global"), { maxPixels: 1 }).error, "gif_canvas_limit")
+            m.assertEqual(DKVG_Decode(m.fixture("loop-finite"), { maxFrames: 1 }).error, "gif_frame_limit")
+            m.assertEqual(DKVG_Decode(m.fixture("global"), { maxDecodedBytes: 4 }).error, "gif_decoded_limit")
+        end function
+
+        @it("rejects invalid LZW streams and impossible zero sized image frames")
+        function _()
+            bytes = m.fixture("global")
+            bytes[35] = 0
+            m.assertFalse(DKVG_Decode(bytes).ok)
+            bytes = m.fixture("global")
+            bytes[30] = 0
+            bytes[31] = 0
+            m.assertEqual(DKVG_Decode(bytes).error, "gif_frame_size_limit")
+        end function
+
+        @describe("portable composited PNG output")
+
+        @it("writes RGBA PNG data matching an independent Node zlib and CRC oracle")
+        function _()
+            rgba = CreateObject("roByteArray")
+            rgba.FromHexString("FF0000FF")
+            png = DKVG_Png(rgba, 1, 1)
+            m.assertEqual(png.ToHexString(), "89504E470D0A1A0A0000000D49484452000000010000000108060000001F15C48900000010494441547801010500FAFF00FF0000FF050001FFFA5C88D10000000049454E44AE426082")
+        end function
+
+        @describe("loader file ownership")
+
+        @it("loads packaged GIF bytes and writes composite PNG frames into distinct caches")
+        function _()
+            first = DKVG_TestLoader("global")
+            second = DKVG_TestLoader("global")
+            first.run()
+            second.run()
+            a = first.top.result
+            b = second.top.result
+            m.assertTrue(a.ok, a.error)
+            m.assertTrue(b.ok, b.error)
+            m.assertNotEqual(a.directory, b.directory)
+            m.assertEqual(a.manifest.frames.Count(), 1)
+            png = CreateObject("roByteArray")
+            m.assertTrue(png.ReadFile(a.manifest.frames[0].uri))
+            m.assertTrue(png.Count() > 8)
+            DKV_DeleteGifAssets(a)
+            m.assertInvalid(DKL_Get(CreateObject("roFileSystem").Stat(a.directory), "type"))
+            m.assertTrue(png.ReadFile(b.manifest.frames[0].uri))
+            DKV_DeleteGifAssets(b)
+        end function
+
+        @it("removes all partially generated frame files and directories on decode failure")
+        function _()
+            loader = DKVG_TestLoader("disposal-previous", { maxFrames: 1 })
+            loader.run()
+            result = loader.top.result
+            m.assertFalse(result.ok)
+            m.assertEqual(result.error, "gif_frame_limit")
+            m.assertEqual(result.files.Count(), 1)
+            fs = CreateObject("roFileSystem")
+            m.assertInvalid(DKL_Get(fs.Stat(result.files[0]), "type"))
+            m.assertInvalid(DKL_Get(fs.Stat(result.directory), "type"))
+        end function
+
+        @it("never reuses deleted frame URIs that Poster may still hold in its texture cache")
+        function _()
+            loader = DKVG_TestLoader("global")
+            loader.run()
+            first = loader.top.result
+            m.assertTrue(first.ok, first.error)
+            DKV_DeleteGifAssets(first)
+            loader.run()
+            second = loader.top.result
+            m.assertTrue(second.ok, second.error)
+            m.assertNotEqual(first.directory, second.directory)
+            m.assertNotEqual(first.manifest.frames[0].uri, second.manifest.frames[0].uri)
+            DKV_DeleteGifAssets(second)
+        end function
+
+        @it("cancels before starting and rejects local files exceeding the input budget")
+        function _()
+            loader = DKVG_TestLoader("global")
+            loader.top.cancelled = true
+            loader.run()
+            m.assertEqual(loader.top.result.error, "gif_cancelled")
+            m.assertEqual(loader.top.result.directory, "")
+            loader = DKVG_TestLoader("global", { maxInputBytes: 10 })
+            loader.run()
+            m.assertEqual(loader.top.result.error, "gif_input_limit")
+            m.assertInvalid(DKL_Get(CreateObject("roFileSystem").Stat(loader.top.result.directory), "type"))
+            loader = DKVG_TestLoader("missing")
+            loader.run()
+            m.assertEqual(loader.top.result.error, "gif_read_failed")
+        end function
+
+        private function render() as object
+            m.renderer = DKV_Create(CreateObject("roSGNode", "Group"), invalid, { loadImages: false, animations: false, disableMedia: true, autoFocus: false })
+            DKV_Render(m.renderer, { type: "gif", gif_url: "pkg:/global.gif", width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 20 } })
+            rec = m.renderer.nodes["0"]
+            task = CreateObject("roSGNode", "DKVGifTask")
+            task.id = rec.uid + "_gif_task"
+            rec.ext.gifTask = task
+            DKV_TypeLayer(rec).appendChild(task)
+            return rec
+        end function
+
+        @describe("asynchronous renderer ownership")
+
+        @it("installs decoded frames and releases generated assets when the record stops")
+        function _()
+            loader = DKVG_TestLoader("global")
+            loader.run()
+            result = loader.top.result
+            rec = m.render()
+            task = rec.ext.gifTask
+            callback = { dkv: m.renderer, decoded: DKV_OnGifDecoded }
+            callback.decoded({ node: task, data: result, getRoSGNode: DKVG_TestEventNode, getData: DKVG_TestEventData })
+            m.assertInvalid(rec.ext.gifTask)
+            m.assertInvalid(task.getParent())
+            m.assertEqual(rec.ext.gifPosters.Count(), 1)
+            m.assertEqual(rec.ext.gif.frames[0].uri, result.manifest.frames[0].uri)
+            m.assertTrue(rec.ext.gif.loopCount = 1)
+            DKV_StopGif(rec)
+            m.assertInvalid(DKL_Get(CreateObject("roFileSystem").Stat(result.directory), "type"))
+        end function
+
+        @it("discards stale decoded results without replacing the current task")
+        function _()
+            loader = DKVG_TestLoader("global")
+            loader.run()
+            result = loader.top.result
+            rec = m.render()
+            current = rec.ext.gifTask
+            stale = CreateObject("roSGNode", "DKVGifTask")
+            stale.id = current.id
+            callback = { dkv: m.renderer, decoded: DKV_OnGifDecoded }
+            callback.decoded({ node: stale, data: result, getRoSGNode: DKVG_TestEventNode, getData: DKVG_TestEventData })
+            m.assertTrue(rec.ext.gifTask.isSameNode(current))
+            m.assertInvalid(rec.ext.gif)
+            m.assertInvalid(DKL_Get(CreateObject("roFileSystem").Stat(result.directory), "type"))
+            DKV_StopGif(rec)
+            m.assertTrue(current.cancelled)
+            m.assertInvalid(current.getParent())
+        end function
+
+        @it("cleans results that arrive after cancellation has detached the task")
+        function _()
+            loader = DKVG_TestLoader("global")
+            loader.run()
+            result = loader.top.result
+            rec = m.render()
+            task = rec.ext.gifTask
+            DKV_StopGif(rec)
+            callback = { dkv: m.renderer, decoded: DKV_OnGifDecoded }
+            callback.decoded({ node: task, data: result, getRoSGNode: DKVG_TestEventNode, getData: DKVG_TestEventData })
+            m.assertInvalid(rec.ext.gif)
+            m.assertInvalid(DKL_Get(CreateObject("roFileSystem").Stat(result.directory), "type"))
+        end function
+
+    end class
+
+end namespace
+
+function DKVG_TestSink(canvas as object, width as integer, height as integer, index as integer) as string
+    m.checksums.Push(canvas.GetCRC32())
+    return "tmp:/frame_" + index.ToStr() + ".png"
+end function
+
+function DKVG_TestLoader(name as string, limits = invalid as dynamic) as object
+    return {
+        run: DKVGT_Run
+        top: { url: "pkg:/source/tests/render/fixtures/gif/" + name + ".gif", cancelled: false, limits: limits }
+    }
+end function
+
+function DKVG_TestEventNode() as object
+    return m.node
+end function
+
+function DKVG_TestEventData() as dynamic
+    return m.data
+end function

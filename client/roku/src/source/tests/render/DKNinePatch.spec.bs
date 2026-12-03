@@ -1,0 +1,97 @@
+namespace tests
+    @suite("Nine-patch slicing")
+    class DKNinePatchTests extends rooibos.BaseTestSuite
+        @describe("Source and destination geometry")
+        @it("preserves corners and stretches the independent edge and centre regions")
+        function _()
+            slices = DKNP_Slices(6, 6, 14, 10, { left: 2, top: 2, right: 2, bottom: 2 }, 1)
+            m.assertEqual(slices.Count(), 9)
+            centre = slices[4]
+            m.assertEqual([centre.sx, centre.sy, centre.sw, centre.sh], [2#, 2#, 2#, 2#])
+            m.assertEqual([centre.x, centre.y, centre.width, centre.height], [2#, 2#, 10#, 6#])
+            m.assertEqual([slices[2].x, slices[2].width, slices[2].height], [12#, 2#, 2#])
+        end function
+
+        @it("scales destination caps without changing source pixel slices")
+        function _()
+            slices = DKNP_Slices(6, 6, 20, 16, { left: 2, top: 2, right: 2, bottom: 2 }, 2)
+            centre = slices[4]
+            m.assertEqual([centre.sx, centre.sy, centre.sw, centre.sh], [2#, 2#, 2#, 2#])
+            m.assertEqual([centre.x, centre.y, centre.width, centre.height], [4#, 4#, 12#, 8#])
+        end function
+
+        @it("reduces all destination caps by the CSS common overlap factor")
+        function _()
+            slices = DKNP_Slices(6, 6, 3, 2, { left: 2, top: 2, right: 2, bottom: 2 }, 1)
+            m.assertEqual(slices.Count(), 6)
+            m.assertEqual([DKL_Num(slices[0].width), DKL_Num(slices[0].height), DKL_Num(slices[1].width)], [1#, 1#, 1#])
+            m.assertEqual(slices[3].index, 6)
+            m.assertTrue(Abs(slices[3].y - 1) < 0.000001)
+        end function
+
+        @it("uses the complete image only when all caps are zero")
+        function _()
+            slices = DKNP_Slices(6, 6, 14, 10, {}, 1)
+            m.assertEqual(slices.Count(), 1)
+            m.assertEqual(slices[0].index, 4)
+            m.assertEqual([slices[0].sw, slices[0].sh, slices[0].width, slices[0].height], [6#, 6#, 14#, 10#])
+        end function
+
+        @it("omits an overlapping source centre instead of stretching it as a full image")
+        function _()
+            slices = DKNP_Slices(6, 6, 20, 10, { left: 8, right: 8, top: 1, bottom: 1 }, 1)
+            m.assertEqual(slices.Count(), 6)
+            for each slice in slices
+                m.assertTrue(slice.index mod 3 <> 1)
+                m.assertEqual(DKL_Num(slice.sw), 6#)
+            end for
+        end function
+
+        @it("rejects fractional and negative source caps")
+        function _()
+            for each value in [-1, 0.5]
+                message = ""
+                try
+                    DKNP_Slices(6, 6, 14, 10, { left: value }, 1)
+                catch e
+                    message = e.message
+                end try
+                m.assertEqual(message, "Invalid nine-patch inset: left")
+            end for
+        end function
+
+        @describe("Generated texture ownership")
+        @it("preserves a large isolated corner instead of clamping it to half the short side")
+        function _()
+            radii = DKL_CornerRadii({ scale: 1, fontScale: 1 }, { corners_radius: { "top-left": 80 } }, 200, 100)
+            m.assertTrue(Abs(radii.tl - 80) < 0.000001)
+            m.assertTrue(radii.tr = 0 and radii.br = 0 and radii.bl = 0)
+        end function
+
+        @it("reduces all four corners by the same most restrictive side ratio")
+        function _()
+            radii = DKL_CornerRadii({ scale: 1, fontScale: 1 }, {
+                corners_radius: { "top-left": 120, "top-right": 60, "bottom-right": 30, "bottom-left": 90 }
+            }, 120, 100)
+            m.assertTrue(Abs(radii.tl - 1200.0 / 21) < 0.00001)
+            m.assertTrue(Abs(radii.tr - 600.0 / 21) < 0.00001)
+            m.assertTrue(Abs(radii.br - 300.0 / 21) < 0.00001)
+            m.assertTrue(Abs(radii.bl - 900.0 / 21) < 0.00001)
+        end function
+
+        @it("allocates separate directories and releases each source and cropped texture")
+        function _()
+            first = DKNP_CreateDirectory()
+            second = DKNP_CreateDirectory()
+            m.assertTrue(first <> second)
+            m.assertTrue(WriteAsciiFile(first + "/source", "source"))
+            m.assertTrue(WriteAsciiFile(first + "/tile-4.png", "texture"))
+            m.assertTrue(DKNP_Cleanup(first))
+            fs = CreateObject("roFileSystem")
+            m.assertFalse(fs.Exists(first))
+            m.assertTrue(fs.Exists(second))
+            m.assertTrue(DKNP_Cleanup(second))
+            m.assertTrue(DKNP_Cleanup(first))
+        end function
+    end class
+end namespace

@@ -1,0 +1,121 @@
+' Raster work runs off the render thread; ownership stays with the record until replacement.
+function DKV_StartVisual(r as object, parent as object, job as object, x as dynamic, y as dynamic, ownerUid as string, kind = "decoration" as string, completion = invalid as dynamic) as dynamic
+    if r.visuals = invalid then r.visuals = DKV_Dict()
+    if r.visualCounter = invalid then r.visualCounter = 0
+    r.visualCounter++
+    id = "visual_" + r.visualCounter.ToStr()
+    if DKL_IsAA(completion)
+        target = invalid
+    else if job.kind = "mask"
+        target = parent
+        target.visible = false
+    else
+        target = DKV_NewNode("Poster", { loadDisplayMode: "scaleToFill", visible: false })
+        parent.appendChild(target)
+    end if
+    task = CreateObject("roSGNode", "DKVVisualTask")
+    if task = invalid
+        DKV_ViewEvent(r, "visual_error", "", { kind: job.kind, message: "Cannot create DKVVisualTask" })
+        return invalid
+    end if
+    entry = { task: task, target: target, ownerUid: ownerUid, kind: kind, jobKind: DKL_Get(job, "kind", DKL_Get(job, "type")), x: x, y: y, cancelled: false, result: invalid, completion: completion }
+    r.visuals[id] = entry
+    task.request = { id: id, job: job }
+    task.observeField("response", "DKV_OnVisual")
+    r.root.appendChild(task)
+    task.control = "RUN"
+    return id
+end function
+
+sub DKV_OnVisual(event as object)
+    response = event.GetData()
+    task = event.GetRoSGNode()
+    task.unobserveField("response")
+    if task.getParent() <> invalid then task.getParent().removeChild(task)
+    r = m.dkv
+    entry = invalid
+    if r <> invalid and DKL_IsAA(r.visuals) then entry = r.visuals[response.id]
+    if entry <> invalid
+        if entry.task = invalid
+            entry = invalid
+        else if not entry.task.isSameNode(task)
+            entry = invalid
+        end if
+    end if
+    if entry = invalid
+        if not DKVP_ReleaseResult(response) then print "DivKit: cannot release late visual resources"
+        return
+    end if
+    entry.task = invalid
+    entry.result = response
+    if not entry.cancelled and DKL_IsAA(entry.completion)
+        accepted = entry.completion.handler(r, entry, response)
+        if accepted and response.error = "" then return
+        entry.cancelled = true
+    end if
+    if entry.cancelled or response.error <> ""
+        if DKVP_ReleaseResult(response)
+            r.visuals.Delete(response.id)
+        else
+            DKV_ViewEvent(r, "visual_error", "", { kind: entry.jobKind, message: "Cannot release visual resources" })
+        end if
+        if not entry.cancelled then DKV_ViewEvent(r, "visual_error", "", { kind: entry.jobKind, message: response.error })
+        return
+    end if
+    if entry.jobKind = "mask"
+        entry.target.maskUri = response.uri
+        entry.target.maskSize = [response.width, response.height]
+    else
+        entry.target.translation = [entry.x + response.offsetX, entry.y + response.offsetY]
+        entry.target.width = response.width
+        entry.target.height = response.height
+        entry.target.uri = response.uri
+    end if
+    entry.target.visible = true
+end sub
+
+sub DKV_ClearVisuals(r as object, ownerUid = "" as string, kind = "" as string)
+    if not DKL_IsAA(r.visuals) then return
+    for each id in r.visuals.Keys()
+        entry = r.visuals[id]
+        if (ownerUid = "" or entry.ownerUid = ownerUid) and (kind = "" or entry.kind = kind)
+            DKV_CancelVisual(r, id)
+        end if
+    end for
+end sub
+
+sub DKV_CancelVisual(r as object, id as string)
+    if not DKL_IsAA(r.visuals) then return
+    entry = r.visuals[id]
+    if entry = invalid then return
+    entry.cancelled = true
+    if entry.target <> invalid then entry.target.visible = false
+    if entry.task <> invalid
+        entry.task.cancelled = true
+        ' A response may be published before its observer is dispatched.
+        response = entry.task.response
+        if DKL_IsAA(response) and response.id = id
+            if DKVP_ReleaseResult(response)
+                entry.task.unobserveField("response")
+                if entry.task.getParent() <> invalid then entry.task.getParent().removeChild(entry.task)
+                r.visuals.Delete(id)
+            end if
+        end if
+    else if DKVP_ReleaseResult(entry.result)
+        r.visuals.Delete(id)
+    else
+        DKV_ViewEvent(r, "visual_error", "", { kind: entry.jobKind, message: "Cannot release visual resources" })
+    end if
+end sub
+
+function DKV_RoundedClip(r as object, parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, radii as object, ownerUid as string) as dynamic
+    target = DKV_NewNode("MaskGroup", { translation: [x, y], clippingRect: [0, 0, w, h] })
+    if target = invalid
+        DKV_ViewEvent(r, "visual_error", "", { kind: "mask", message: "Cannot create rounded alpha mask" })
+        return invalid
+    end if
+    parent.appendChild(target)
+    handle = DKV_StartVisual(r, target, { kind: "mask", width: w, height: h, radii: radii }, 0, 0, ownerUid)
+    if handle = invalid then return invalid
+    return target
+end function
