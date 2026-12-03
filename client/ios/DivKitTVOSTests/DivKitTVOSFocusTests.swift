@@ -1,6 +1,6 @@
 #if os(tvOS)
 @_spi(Legacy) import DivKit
-import LayoutKit
+@testable import LayoutKit
 import UIKit
 import XCTest
 
@@ -105,6 +105,23 @@ final class DivKitTVOSFocusTests: XCTestCase {
     XCTAssertTrue(handledURLs.contains(URL(string: "tvtest://blur/0")!))
   }
 
+  func test_focusChange_scalesItem_andPerformsOnFocusAndOnBlurActions() throws {
+    let first = try XCTUnwrap(actionableViews[0] as? FocusChangeHandling)
+
+    first.handleFocusChange(isFocused: true, coordinator: nil)
+    XCTAssertEqual(first.transform.a, 1.08, accuracy: 0.001)
+    waitUntil { self.handledURLs.contains(URL(string: "tvtest://focus/0")!) }
+    XCTAssertEqual(handledURLs, [URL(string: "tvtest://focus/0")!])
+
+    first.handleFocusChange(isFocused: false, coordinator: nil)
+    XCTAssertTrue(first.transform.isIdentity)
+    waitUntil { self.handledURLs.contains(URL(string: "tvtest://blur/0")!) }
+    XCTAssertEqual(
+      handledURLs,
+      [URL(string: "tvtest://focus/0")!, URL(string: "tvtest://blur/0")!]
+    )
+  }
+
   // MARK: - Helpers
 
   private var actionableViews: [UIView] {
@@ -196,7 +213,7 @@ private final class TestPress: UIPress {
 }
 
 extension UIView {
-  fileprivate var allSubviews: [UIView] {
+  var allSubviews: [UIView] {
     subviews + subviews.flatMap(\.allSubviews)
   }
 }

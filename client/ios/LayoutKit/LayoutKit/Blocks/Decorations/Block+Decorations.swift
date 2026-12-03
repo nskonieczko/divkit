@@ -38,7 +38,8 @@ extension Block {
     isFocused: Bool?,
     captureFocusOnAction: Bool?,
     focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
-    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    focusedAppearance: FocusedAppearance? = nil
   ) -> Block {
     let hasAlpha = alpha != nil && alpha?.isApproximatelyEqualTo(1) != true
     let anythingToApplyExceptBoundary =
@@ -61,6 +62,7 @@ extension Block {
         || captureFocusOnAction != nil
         || focusActions != nil
         || blurActions != nil
+        || focusedAppearance != nil
 
     let decoratingSelf = self as? DecoratingBlock
     let selfBackgroundColor = decoratingSelf?.backgroundColor
@@ -100,7 +102,9 @@ extension Block {
         isFocused: isFocused,
         captureFocusOnAction: captureFocusOnAction ?? block.captureFocusOnAction,
         focusActions: focusActions ?? block.focusActions,
-        blurActions: blurActions ?? block.blurActions
+        blurActions: blurActions ?? block.blurActions,
+        focusedAppearance: focusedAppearance?.merged(with: block.focusedAppearance)
+          ?? block.focusedAppearance
       )
     }
 
@@ -138,7 +142,8 @@ extension Block {
       isFocused: isFocused ?? false,
       captureFocusOnAction: captureFocusOnAction ?? DecoratingBlock.defaultCaptureFocusOnAction,
       focusActions: focusActions,
-      blurActions: blurActions
+      blurActions: blurActions,
+      focusedAppearance: focusedAppearance
     )
   }
 
@@ -178,7 +183,8 @@ extension Block {
     isFocused: Bool? = nil,
     captureFocusOnAction: Bool? = nil,
     focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
-    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    focusedAppearance: FocusedAppearance? = nil
   ) -> Block {
     let decoratedBlock = applyDecoratingBlockProperties(
       boundary: boundary,
@@ -207,7 +213,8 @@ extension Block {
       isFocused: isFocused,
       captureFocusOnAction: captureFocusOnAction,
       focusActions: focusActions,
-      blurActions: blurActions
+      blurActions: blurActions,
+      focusedAppearance: focusedAppearance
     )
     return decoratedBlock.shaded(with: shadow)
   }

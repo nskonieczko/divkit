@@ -45,7 +45,7 @@ extension DecoratingBlock {
       hoverStartActions: hoverStartActions,
       hoverEndActions: hoverEndActions,
       boundary: boundary,
-      border: border,
+      border: effectiveBorder,
       childAlpha: childAlpha,
       blurEffect: blurEffect,
       blurIntensity: blurIntensity,
@@ -60,7 +60,8 @@ extension DecoratingBlock {
       isFocused: isFocused,
       captureFocusOnAction: captureFocusOnAction,
       focusActions: focusActions,
-      blurActions: blurActions
+      blurActions: blurActions,
+      focusedAppearance: focusedAppearance
     )
     view.configure(
       model: model,
@@ -145,6 +146,7 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       let captureFocusOnAction: Bool
       let focusActions: NonEmptyArray<UserInterfaceAction>?
       let blurActions: NonEmptyArray<UserInterfaceAction>?
+      let focusedAppearance: FocusedAppearance?
 
       init(
         child: UIViewRenderable & AnyObject,
@@ -174,7 +176,8 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
         isFocused: Bool?,
         captureFocusOnAction: Bool,
         focusActions: NonEmptyArray<UserInterfaceAction>?,
-        blurActions: NonEmptyArray<UserInterfaceAction>?
+        blurActions: NonEmptyArray<UserInterfaceAction>?,
+        focusedAppearance: FocusedAppearance?
       ) {
         self.child = child
         self.backgroundColor = backgroundColor
@@ -204,6 +207,7 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
         self.captureFocusOnAction = captureFocusOnAction
         self.focusActions = focusActions
         self.blurActions = blurActions
+        self.focusedAppearance = focusedAppearance
       }
     }
 
@@ -237,6 +241,7 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     var captureFocusOnAction: Bool { box.captureFocusOnAction }
     var focusActions: NonEmptyArray<UserInterfaceAction>? { box.focusActions }
     var blurActions: NonEmptyArray<UserInterfaceAction>? { box.blurActions }
+    var focusedAppearance: FocusedAppearance? { box.focusedAppearance }
 
     var hasResponsiveUI: Bool {
       actions.hasPayload || longTapActions.hasPayload || doubleTapActions.hasPayload
@@ -298,7 +303,8 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       isFocused: Bool?,
       captureFocusOnAction: Bool,
       focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
-      blurActions: NonEmptyArray<UserInterfaceAction>? = nil
+      blurActions: NonEmptyArray<UserInterfaceAction>? = nil,
+      focusedAppearance: FocusedAppearance? = nil
     ) {
       self.box = Box(
         child: child,
@@ -328,7 +334,8 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
         isFocused: isFocused,
         captureFocusOnAction: captureFocusOnAction,
         focusActions: focusActions,
-        blurActions: blurActions
+        blurActions: blurActions,
+        focusedAppearance: focusedAppearance
       )
     }
   }
@@ -1085,6 +1092,13 @@ extension DecoratingView: UIGestureRecognizerDelegate {
 #if os(tvOS)
 // MARK: - tvOS focus engine
 
+/// A view that reacts to the focus engine; lets tests drive focus changes without a focus system.
+protocol FocusChangeHandling: UIView {
+  func handleFocusChange(isFocused: Bool, coordinator: UIFocusAnimationCoordinator?)
+}
+
+extension DecoratingView: FocusChangeHandling {}
+
 extension DecoratingView {
   static let focusedScale: CGFloat = 1.08
   static let focusedShadowOpacity: Float = 0.35
@@ -1096,6 +1110,7 @@ extension DecoratingView {
   var isTVFocusable: Bool {
     guard let model, isEnabled else { return false }
     return model.shouldHandleTap || model.focusActions != nil || model.blurActions != nil
+      || model.focusedAppearance != nil
   }
 
   override var canBecomeFocused: Bool {
@@ -1130,16 +1145,36 @@ extension DecoratingView {
   ) {
     super.didUpdateFocus(in: context, with: coordinator)
     if context.nextFocusedView === self {
-      coordinator.addCoordinatedFocusingAnimations({ [weak self] _ in
-        self?.applyFocusAppearance(isFocused: true)
-      }, completion: nil)
-      model.focusActions?.asArray().perform(sendingFrom: self)
+      handleFocusChange(isFocused: true, coordinator: coordinator)
     } else if context.previouslyFocusedView === self {
-      coordinator.addCoordinatedUnfocusingAnimations({ [weak self] _ in
-        self?.applyFocusAppearance(isFocused: false)
-      }, completion: nil)
-      model.blurActions?.asArray().perform(sendingFrom: self)
+      handleFocusChange(isFocused: false, coordinator: coordinator)
     }
+  }
+
+  /// Applies the focus appearance, performs `focus.on_focus` / `focus.on_blur` and reports the
+  /// change so that `focus.border` / `focus.background` are applied.
+  func handleFocusChange(isFocused: Bool, coordinator: UIFocusAnimationCoordinator?) {
+    let animations: (UIFocusAnimationContext?) -> Void = { [weak self] _ in
+      self?.applyFocusAppearance(isFocused: isFocused)
+    }
+    if let coordinator {
+      if isFocused {
+        coordinator.addCoordinatedFocusingAnimations(animations, completion: nil)
+      } else {
+        coordinator.addCoordinatedUnfocusingAnimations(animations, completion: nil)
+      }
+    } else {
+      animations(nil)
+    }
+    let actions = isFocused ? model.focusActions : model.blurActions
+    actions?.asArray().perform(sendingFrom: self)
+    reportFocusChange(isFocused: isFocused)
+  }
+
+  /// Lets the card re-render the element with `focus.border` / `focus.background` applied.
+  private func reportFocusChange(isFocused: Bool) {
+    guard let model, model.focusedAppearance != nil, let path = model.path else { return }
+    observer?.focusedElementChanged(isFocused: isFocused, forPath: path)
   }
 
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {

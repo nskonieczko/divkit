@@ -23,7 +23,13 @@ final class DivBaseBlockBuilder {
 
   private lazy var rotation = self.div.transform?.resolveRotation(self.expressionResolver)
 
+  #if os(tvOS)
+  // On tvOS `focus.border` is a focused variant of the block that the focus engine toggles in
+  // place (see `FocusedAppearance`), so the block is always built with the regular border.
+  private lazy var border = div.border
+  #else
   private lazy var border = isFocused ? div.focus?.border ?? div.border : div.border
+  #endif
 
   private lazy var boundary: BoundaryTrait? = if !clipToBounds {
     .noClip
@@ -127,6 +133,11 @@ final class DivBaseBlockBuilder {
   }
 
   func applyBackground() -> Self {
+    #if os(tvOS)
+    if let focusedBackgrounds = div.focus?.background {
+      return applyBackground(focusedBackgrounds: focusedBackgrounds)
+    }
+    #endif
     guard let backgrounds = getBackground(isFocused) else {
       return self
     }
@@ -162,6 +173,29 @@ final class DivBaseBlockBuilder {
 
     return self
   }
+
+  #if os(tvOS)
+  /// Builds a background with a `focus.background` variant that the focus engine toggles in
+  /// place through `updated(path:isFocused:)`.
+  private func applyBackground(focusedBackgrounds: [DivBackground]) -> Self {
+    let makeBackground: ([DivBackground]?) -> LayoutKit.Background? = { [context] in
+      $0?.compactMap { $0.makeBlockBackground(context: context) }.composite()
+    }
+    guard let focusedBackground = makeBackground(focusedBackgrounds) else {
+      return self
+    }
+    block = BackgroundBlock(
+      background: makeBackground(div.background) ?? .solidColor(.clear),
+      child: block,
+      focusedBackground: BackgroundBlock.FocusedBackground(
+        path: path,
+        background: focusedBackground,
+        isFocused: isFocused
+      )
+    )
+    return self
+  }
+  #endif
 
   func applyVisibilityActionsAndDecorations(
     customAccessibilityParams: CustomAccessibilityParams
@@ -209,7 +243,8 @@ final class DivBaseBlockBuilder {
         accessibilityCustomActions: accessibilityCustomActions,
         path: context.path,
         isFocused: isFocused,
-        captureFocusOnAction: captureFocusOnAction
+        captureFocusOnAction: captureFocusOnAction,
+        focusedAppearance: makeFocusedAppearance()
       )
 
     return self
@@ -336,6 +371,15 @@ final class DivBaseBlockBuilder {
 
     context.lastVisibleBoundsCache.onBecomeInvisible(path)
     return EmptyBlock.zeroSized
+  }
+
+  private func makeFocusedAppearance() -> FocusedAppearance? {
+    #if os(tvOS)
+    guard let focusedBorder = div.focus?.border else { return nil }
+    return FocusedAppearance(border: focusedBorder.resolveBorder(expressionResolver))
+    #else
+    return nil
+    #endif
   }
 
   private func getBackground(_ isFocused: Bool) -> [DivBackground]? {

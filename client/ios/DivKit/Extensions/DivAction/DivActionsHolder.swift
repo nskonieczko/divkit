@@ -54,15 +54,21 @@ extension Block {
     // On tvOS `focus.on_focus` / `focus.on_blur` are driven by the focus engine.
     let focusActions = actionsHolder.focus?.onFocus?.nonEmptyUIActions(context: context)
     let blurActions = actionsHolder.focus?.onBlur?.nonEmptyUIActions(context: context)
+    // `focus.border` and `focus.background` are applied when the element reports its focus.
+    let focusedAppearance: FocusedAppearance? =
+      actionsHolder.focus?.border != nil || actionsHolder.focus?.background != nil
+        ? FocusedAppearance(reportsFocus: true)
+        : nil
     #else
     let focusActions: NonEmptyArray<UserInterfaceAction>? = nil
     let blurActions: NonEmptyArray<UserInterfaceAction>? = nil
+    let focusedAppearance: FocusedAppearance? = nil
     #endif
 
     if actions == nil, doubletapActions == nil, longtapActions == nil,
        pressStartActions == nil, pressEndActions == nil,
        hoverStartActions == nil, hoverEndActions == nil,
-       focusActions == nil, blurActions == nil {
+       focusActions == nil, blurActions == nil, focusedAppearance == nil {
       return self
     }
 
@@ -80,7 +86,8 @@ extension Block {
       path: context.path,
       captureFocusOnAction: actionsHolder.resolveCaptureFocusOnAction(context.expressionResolver),
       focusActions: focusActions,
-      blurActions: blurActions
+      blurActions: blurActions,
+      focusedAppearance: focusedAppearance
     )
   }
 }

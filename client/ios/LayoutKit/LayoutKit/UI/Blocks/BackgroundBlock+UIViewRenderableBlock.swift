@@ -16,7 +16,7 @@ extension BackgroundBlock {
   ) {
     let view = view as! BackgroundBlockView
     let model = BackgroundBlockView.Model(
-      background: background,
+      background: effectiveBackground,
       child: child,
       source: Variable { [weak self] in self },
       cornerRadius: cornerRadius,

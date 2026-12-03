@@ -39,6 +39,7 @@ final class DecoratingBlock: WrapperBlock {
   let focusActions: NonEmptyArray<UserInterfaceAction>?
   /// Performed when the view loses focus through the focus engine (tvOS only).
   let blurActions: NonEmptyArray<UserInterfaceAction>?
+  let focusedAppearance: FocusedAppearance?
 
   var intrinsicContentWidth: CGFloat {
     child.intrinsicContentWidth.roundedToScreenScale + paddings.horizontal.sum
@@ -98,7 +99,8 @@ final class DecoratingBlock: WrapperBlock {
     isFocused: Bool = false,
     captureFocusOnAction: Bool = DecoratingBlock.defaultCaptureFocusOnAction,
     focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
-    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    focusedAppearance: FocusedAppearance? = nil
   ) {
     self.child = child
     self.backgroundColor = backgroundColor
@@ -127,6 +129,7 @@ final class DecoratingBlock: WrapperBlock {
     self.captureFocusOnAction = captureFocusOnAction
     self.focusActions = focusActions
     self.blurActions = blurActions
+    self.focusedAppearance = focusedAppearance
   }
 
   func ascent(forWidth width: CGFloat) -> CGFloat? {
@@ -184,10 +187,31 @@ final class DecoratingBlock: WrapperBlock {
       && isFocused == other.isFocused
       && focusActions == other.focusActions
       && blurActions == other.blurActions
+      && focusedAppearance == other.focusedAppearance
   }
 
   func makeCopy(wrapping child: Block) -> DecoratingBlock {
     modifying(child: child)
+  }
+
+  /// The border to draw: `focus.border` while the element is focused, if it has one.
+  var effectiveBorder: BlockBorder? {
+    if isFocused, let focusedBorder = focusedAppearance?.border {
+      return focusedBorder
+    }
+    return border
+  }
+
+  func updated(path: UIElementPath, isFocused: Bool) throws -> DecoratingBlock {
+    let newChild = try child.updated(path: path, isFocused: isFocused)
+    let togglesFocus = focusedAppearance?.border != nil
+      && self.path == path
+      && self.isFocused != isFocused
+    guard newChild !== child || togglesFocus else { return self }
+    return modifying(
+      child: newChild,
+      isFocused: togglesFocus ? isFocused : nil
+    )
   }
 
   private func updatingChild(_ newChild: Block) -> DecoratingBlock {
@@ -224,7 +248,8 @@ extension DecoratingBlock {
     isFocused: Bool? = nil,
     captureFocusOnAction: Bool? = nil,
     focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
-    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    focusedAppearance: FocusedAppearance? = nil
   ) -> DecoratingBlock {
     DecoratingBlock(
       child: child ?? self.child,
@@ -253,7 +278,8 @@ extension DecoratingBlock {
       isFocused: isFocused ?? self.isFocused,
       captureFocusOnAction: captureFocusOnAction ?? self.captureFocusOnAction,
       focusActions: focusActions ?? self.focusActions,
-      blurActions: blurActions ?? self.blurActions
+      blurActions: blurActions ?? self.blurActions,
+      focusedAppearance: focusedAppearance ?? self.focusedAppearance
     )
   }
 }
