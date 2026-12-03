@@ -4,6 +4,10 @@
 ' div-image / div-gif-image
 
 sub DKV_UpdateImage(r as object, rec as object)
+    if rec.type = "gif"
+        DKV_UpdateGif(r, rec)
+        return
+    end if
     div = rec.div
     ln = rec.layout
     url = DKL_Get(div, "image_url")
@@ -48,6 +52,194 @@ sub DKV_UpdateImage(r as object, rec as object)
         ext.poster.blendColor = &hFFFFFFFF
     end if
     if ext.loaded then DKV_PlaceImage(r, rec)
+end sub
+
+' Poster supports JPEG/PNG/WebP, not GIF. Hosts may predecode/composite a GIF
+' off the render thread and provide full-canvas frames through options.gifFrames:
+' { "<gif_url>": { frames: [{ uri: "pkg:/frames/0.png", duration: 100 }], loopCount: 0 } }.
+' duration is milliseconds; loopCount is total plays (0 = infinite).
+function DKV_GifSequence(manifest as dynamic) as dynamic
+    if not DKL_IsAA(manifest) then return invalid
+    input = DKL_Arr(DKL_Get(manifest, "frames"))
+    if input.Count() = 0 then return invalid
+    frames = []
+    for each frame in input
+        uri = DKL_Get(frame, "uri")
+        duration = DKL_Get(frame, "duration")
+        if not DKL_IsString(uri) then return invalid
+        if uri = "" or not DKL_IsNumber(duration) then return invalid
+        if duration <= 0 then return invalid
+        lower = LCase(uri.Split("?")[0].Split("#")[0])
+        if Right(lower, 4) = ".gif" or Left(lower, 14) = "data:image/gif" then return invalid
+        frames.Push({ uri: uri, duration: DKL_Max(0.01, duration / 1000.0) })
+    end for
+    loops = DKL_NumField(manifest, "loopCount", 0)
+    if loops < 0 or loops <> Int(loops) then return invalid
+    return { frames: frames, index: 0, loops: 0, loopCount: loops, finished: false }
+end function
+
+function DKV_GifAdvance(sequence as object) as boolean
+    if sequence.finished or sequence.frames.Count() <= 1 then return false
+    nextIndex = sequence.index + 1
+    if nextIndex >= sequence.frames.Count()
+        sequence.loops = sequence.loops + 1
+        if sequence.loopCount > 0 and sequence.loops >= sequence.loopCount
+            sequence.finished = true
+            return false
+        end if
+        nextIndex = 0
+    end if
+    sequence.index = nextIndex
+    return true
+end function
+
+sub DKV_StopGif(rec as object)
+    if rec.ext.gifTimer <> invalid then rec.ext.gifTimer.control = "stop"
+end sub
+
+sub DKV_UpdateGif(r as object, rec as object)
+    ext = rec.ext
+    url = DKL_StrField(rec.div, "gif_url")
+    manifest = DKL_Get(DKL_Get(r.options, "gifFrames"), url)
+    signature = FormatJson([url, manifest])
+    layer = DKV_TypeLayer(rec)
+    if ext.gifSignature <> signature
+        DKV_StopGif(rec)
+        DKV_ClearGroup(layer)
+        ext.gifSignature = signature
+        ext.url = url
+        ext.loaded = false
+        ext.gifFailed = false
+        ext.bitmap = invalid
+        ext.poster = invalid
+        ext.gifTimer = invalid
+        ext.gifPosters = []
+        ext.gifReady = []
+        ext.gif = DKV_GifSequence(manifest)
+        ext.placeholder = DKV_NewNode("Group")
+        layer.appendChild(ext.placeholder)
+        ext.preview = invalid
+        preview = DKL_Get(rec.div, "preview", DKL_Get(rec.div, "preview_url"))
+        previewUri = DKV_PreviewUri(r, preview, rec.uid)
+        if previewUri <> ""
+            ext.preview = DKV_NewNode("Poster", { uri: previewUri, loadDisplayMode: "scaleToFit" })
+            layer.appendChild(ext.preview)
+        end if
+        if ext.gif = invalid
+            ext.gifFailed = true
+            if url <> "" then DKV_ViewEvent(r, "image_failed", rec.path, { url: url, reason: "gif_requires_decoded_frames" })
+        else
+            for i = 0 to ext.gif.frames.Count() - 1
+                p = DKV_NewNode("Poster", { id: rec.uid + "_gif_" + i.ToStr(), visible: false, loadDisplayMode: "scaleToFill" })
+                ext.gifPosters.Push(p)
+                ext.gifReady.Push(false)
+                layer.appendChild(p)
+                if r.options.loadImages
+                    p.observeField("loadStatus", "DKV_OnGifPosterStatus")
+                    p.uri = ext.gif.frames[i].uri
+                end if
+            end for
+            ext.gifTimer = DKV_NewNode("Timer", { id: rec.uid + "_gif_timer", repeat: false })
+            ext.gifTimer.observeField("fire", "DKV_OnGifTimer")
+            layer.appendChild(ext.gifTimer)
+        end if
+    end if
+    DKV_ClearGroup(ext.placeholder)
+    if not ext.loaded
+        radii = DKL_CornerRadii(DKV_UnitCtx(r), DKL_Get(rec.div, "border"), rec.w, rec.h)
+        DKV_FillRounded(ext.placeholder, 0, 0, rec.w, rec.h, DKV_Color(DKL_Get(rec.div, "placeholder_color", "#14000000")), radii)
+    end if
+    if ext.preview <> invalid
+        ext.preview.width = rec.w
+        ext.preview.height = rec.h
+        ext.preview.visible = not ext.loaded
+    end if
+    if ext.loaded then DKV_PlaceGifFrame(r, rec)
+    if r.options.disableMedia or not r.options.animations
+        DKV_StopGif(rec)
+    else if ext.loaded and ext.gifTimer <> invalid and not ext.gif.finished
+        if ext.gifTimer.control <> "start" then DKV_ScheduleGifFrame(r, rec)
+    end if
+end sub
+
+sub DKV_OnGifPosterStatus(event as object)
+    r = m.dkv
+    if r = invalid then return
+    p = event.getRoSGNode()
+    cut = Instr(1, p.id, "_gif_")
+    if cut = 0 then return
+    rec = r.uids[Left(p.id, cut - 1)]
+    if rec = invalid then return
+    ext = rec.ext
+    if ext.gifFailed then return
+    index = Val(Mid(p.id, cut + 5))
+    if index < 0 or index >= ext.gifPosters.Count() then return
+    if ext.gifPosters[index].isSameNode(p) = false then return
+    if event.getData() = "failed"
+        ext.gifFailed = true
+        DKV_StopGif(rec)
+        DKV_ViewEvent(r, "image_failed", rec.path, { url: ext.url, frame: index, reason: "gif_frame_failed" })
+        return
+    end if
+    if event.getData() <> "ready" then return
+    ext.gifReady[index] = true
+    for each ready in ext.gifReady
+        if not ready then return
+    end for
+    first = ext.gifPosters[0]
+    if first.bitmapWidth <= 0 or first.bitmapHeight <= 0 then return
+    for each poster in ext.gifPosters
+        if poster.bitmapWidth <> first.bitmapWidth or poster.bitmapHeight <> first.bitmapHeight
+            ext.gifFailed = true
+            DKV_ViewEvent(r, "image_failed", rec.path, { url: ext.url, reason: "gif_frame_size_mismatch" })
+            return
+        end if
+    end for
+    if ext.loaded then return
+    ext.poster = first
+    DKV_OnImageLoaded(r, rec)
+    DKV_PlaceGifFrame(r, rec)
+    DKV_ScheduleGifFrame(r, rec)
+end sub
+
+sub DKV_PlaceGifFrame(r as object, rec as object)
+    ext = rec.ext
+    if ext.preview <> invalid then ext.preview.visible = false
+    for i = 0 to ext.gifPosters.Count() - 1
+        p = ext.gifPosters[i]
+        p.visible = i = ext.gif.index
+        if p.visible
+            ext.poster = p
+            tint = DKL_Get(rec.div, "tint_color")
+            p.blendColor = &hFFFFFFFF
+            if tint <> invalid then p.blendColor = DKV_SplitAlpha(DKV_Color(tint)).rgb
+            DKV_PlaceImage(r, rec)
+        end if
+    end for
+end sub
+
+sub DKV_ScheduleGifFrame(r as object, rec as object)
+    ext = rec.ext
+    if ext.gifTimer = invalid or ext.gif = invalid then return
+    if ext.gif.frames.Count() <= 1 or ext.gif.finished or ext.gifFailed then return
+    if r.options.disableMedia or not r.options.animations then return
+    ext.gifTimer.duration = ext.gif.frames[ext.gif.index].duration
+    ext.gifTimer.control = "start"
+end sub
+
+sub DKV_OnGifTimer(event as object)
+    timer = event.getRoSGNode()
+    timer.control = "stop"
+    r = m.dkv
+    if r = invalid then return
+    rec = DKV_RecordFromNode(r, timer, "_gif_timer")
+    if rec = invalid then return
+    if rec.ext.gifTimer.isSameNode(timer) = false then return
+    if r.options.disableMedia or not r.options.animations then return
+    if DKV_GifAdvance(rec.ext.gif)
+        DKV_PlaceGifFrame(r, rec)
+        DKV_ScheduleGifFrame(r, rec)
+    end if
 end sub
 
 sub DKV_OnPosterStatus(event as object)
@@ -152,7 +344,7 @@ function DKV_PickVideoSource(sources as object) as dynamic
             mime = LCase(DKL_StrField(s, "mime_type", ""))
             fmt = DKV_StreamFormat(mime, url)
             if fmt <> ""
-                cand = { url: url, format: fmt, bitrate: DKL_NumField(s, "bitrate", 0) }
+                cand = { url: url, format: fmt, bitrate: DKL_NumField(s, "bitrate", 0), resolution: DKL_Get(s, "resolution") }
                 if best = invalid or cand.bitrate > best.bitrate then best = cand
             end if
         end if
@@ -161,13 +353,38 @@ function DKV_PickVideoSource(sources as object) as dynamic
 end function
 
 function DKV_StreamFormat(mime as string, url as string) as string
-    lu = LCase(url)
-    if Instr(1, mime, "mpegurl") > 0 or Instr(1, lu, ".m3u8") > 0 then return "hls"
-    if Instr(1, mime, "dash") > 0 or Instr(1, lu, ".mpd") > 0 then return "dash"
-    if Instr(1, mime, "mp4") > 0 or Instr(1, lu, ".mp4") > 0 or Instr(1, lu, ".m4v") > 0 then return "mp4"
-    if Instr(1, mime, "webm") > 0 or Instr(1, lu, ".webm") > 0 then return ""
-    if Instr(1, mime, "video") > 0 then return "mp4"
-    return "mp4"
+    mime = LCase(mime.Split(";")[0].Trim())
+    lu = LCase(url.Split("?")[0].Split("#")[0])
+    if mime = "application/vnd.apple.mpegurl" or mime = "application/x-mpegurl" then return "hls"
+    if mime = "application/dash+xml" then return "dash"
+    if mime = "video/mp4" or mime = "video/x-m4v" then return "mp4"
+    if mime <> "" and mime <> "application/octet-stream" then return ""
+    if Right(lu, 5) = ".m3u8" then return "hls"
+    if Right(lu, 4) = ".mpd" then return "dash"
+    if Right(lu, 4) = ".mp4" or Right(lu, 4) = ".m4v" then return "mp4"
+    return ""
+end function
+
+' Video has no documented scaleMode field. Use its documented window dimensions
+' and inherited Group clipping, retaining the native aspect-fit behavior when the
+' stream resolution is unknown.
+function DKV_VideoBox(width as dynamic, height as dynamic, resolution as dynamic, mode as string, scale as dynamic) as object
+    iw = DKL_NumField(resolution, "width", 0) * scale
+    ih = DKL_NumField(resolution, "height", 0) * scale
+    result = { x: 0.0, y: 0.0, w: width, h: height, supported: mode = "fit" }
+    if iw <= 0 or ih <= 0 then return result
+    factor = 1.0
+    if mode = "fit"
+        factor = DKL_Min(width / iw, height / ih)
+    else if mode = "fill"
+        factor = DKL_Max(width / iw, height / ih)
+    end if
+    result.w = iw * factor
+    result.h = ih * factor
+    result.x = (width - result.w) / 2.0
+    result.y = (height - result.h) / 2.0
+    result.supported = mode = "fit" or mode = "fill" or mode = "no_scale"
+    return result
 end function
 
 sub DKV_UpdateVideo(r as object, rec as object)
@@ -176,7 +393,7 @@ sub DKV_UpdateVideo(r as object, rec as object)
     ext = rec.ext
     src = DKV_PickVideoSource(DKL_Arr(DKL_Get(div, "video_sources")))
     sig = ""
-    if src <> invalid then sig = src.url
+    if src <> invalid then sig = FormatJson(src)
     if ext.videoSig <> sig or ext.video = invalid
         if ext.video <> invalid then ext.video.control = "stop"
         DKV_ClearGroup(layer)
@@ -203,15 +420,32 @@ sub DKV_UpdateVideo(r as object, rec as object)
         end if
     end if
     v = ext.video
-    v.translation = [rec.layout.paddings.left, rec.layout.paddings.top]
-    v.width = DKL_Max(1, DKL_Round(rec.layout.contentW))
-    v.height = DKL_Max(1, DKL_Round(rec.layout.contentH))
+    pad = rec.layout.paddings
+    cw = rec.layout.contentW
+    ch = rec.layout.contentH
+    mode = DKL_StrField(div, "scale", "fit")
+    resolution = DKL_Get(src, "resolution")
+    boxRect = DKV_VideoBox(cw, ch, resolution, mode, r.options.scale)
+    v.translation = [pad.left + DKL_Round(boxRect.x), pad.top + DKL_Round(boxRect.y)]
+    v.width = DKL_Max(1, DKL_Round(boxRect.w))
+    v.height = DKL_Max(1, DKL_Round(boxRect.h))
+    v.visible = cw > 0 and ch > 0
+    layer.clippingRect = [pad.left, pad.top, DKL_Max(0, cw), DKL_Max(0, ch)]
+    if not boxRect.supported and ext.scaleWarning <> mode
+        ext.scaleWarning = mode
+        DKV_ViewEvent(r, "video_scale_unavailable", rec.path, { scale: mode, reason: "source_resolution_required" })
+    else if boxRect.supported
+        ext.scaleWarning = invalid
+    end if
     v.mute = DKL_BoolField(div, "muted", false)
     v.loop = DKL_BoolField(div, "repeatable", false)
     if ext.previewNode <> invalid
-        ext.previewNode.translation = v.translation
-        ext.previewNode.width = v.width
-        ext.previewNode.height = v.height
+        ext.previewNode.translation = [pad.left, pad.top]
+        ext.previewNode.width = DKL_Max(1, DKL_Round(cw))
+        ext.previewNode.height = DKL_Max(1, DKL_Round(ch))
+        ext.previewNode.loadDisplayMode = "scaleToFit"
+        if mode = "fill" then ext.previewNode.loadDisplayMode = "scaleToZoom"
+        if mode = "no_scale" then ext.previewNode.loadDisplayMode = "noScale"
         ext.previewNode.visible = not ext.started
     end if
 end sub

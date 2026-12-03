@@ -1,0 +1,345 @@
+namespace tests
+
+    @suite("DKV rich text and media")
+    class DKVTextMediaTests extends rooibos.BaseTestSuite
+
+        private r
+
+        protected override function beforeEach()
+            m.r = DKV_Create(CreateObject("roSGNode", "Group"), invalid, { scale: 1, fontScale: 1, loadImages: false, animations: false, disableMedia: true, autoFocus: false })
+        end function
+
+        protected override function afterEach()
+            DKV_Destroy(m.r)
+        end function
+
+        private function flow(div as object, width = -1 as dynamic, height = -1 as dynamic) as object
+            return DKV_TextFlow(m.r, DKL_TextStyle(DKV_UnitCtx(m.r), div), div, width, height)
+        end function
+
+        @describe("measured text flow")
+
+        @it("keeps overlapping range styles local instead of enlarging the entire text")
+        function _()
+            div = { text: "abc", font_size: 12, underline: "single", ranges: [{ start: 1, end: 2, font_size: 30, text_color: "#FFFF0000" }, { start: 1, end: 3, underline: "none" }] }
+            line = m.flow(div).lines[0]
+            m.assertTrue(line.atoms[0].style.fontSize = 12)
+            m.assertTrue(line.atoms[1].style.fontSize = 30)
+            m.assertTrue(line.atoms[2].style.fontSize = 12)
+            m.assertEqual(line.atoms[0].style.underline, "single")
+            m.assertEqual(line.atoms[1].style.underline, "none")
+            m.assertEqual(line.atoms[1].style.color, "#FFFF0000")
+            m.assertTrue(line.height >= 30)
+        end function
+
+        @it("wraps at word boundaries and honors explicit empty lines and CRLF")
+        function _()
+            style = DKL_TextStyle(DKV_UnitCtx(m.r), { text: "", font_size: 16 })
+            width = DKV_TextWidth(m.r, "one ", style) + 1
+            flow = m.flow({ text: "one two" + Chr(13) + Chr(10) + Chr(10) + "x", font_size: 16 }, width)
+            m.assertEqual(DKTM_LineText(flow.lines[0]), "one ")
+            m.assertEqual(DKTM_LineText(flow.lines[1]), "two")
+            m.assertEqual(DKTM_LineText(flow.lines[2]), "")
+            m.assertEqual(DKTM_LineText(flow.lines[3]), "x")
+            m.assertTrue(flow.lines[1].y > flow.lines[0].y)
+        end function
+
+        @it("uses the same measured span advance that a native unwrapped label draws")
+        function _()
+            div = { text: "AVATAR", font_size: 30 }
+            flow = m.flow(div)
+            style = DKL_TextStyle(DKV_UnitCtx(m.r), div)
+            m.assertTrue(flow.width = DKV_GlyphMetrics(m.r, div.text, style).width)
+            m.assertEqual(DKV_TextRuns(flow.lines[0].atoms).Count(), 1)
+        end function
+
+        @it("reserves inline image advances and supports reversed insertion indexes")
+        function _()
+            image = { start: 1, indexing_direction: "reversed", url: "pkg:/images/icon.png", width: { type: "fixed", value: 40 }, height: { type: "fixed", value: 35 } }
+            flow = m.flow({ text: "ab", images: [image], font_size: 12 })
+            atoms = flow.lines[0].atoms
+            m.assertEqual(atoms.Count(), 3)
+            m.assertEqual(atoms[0].text, "a")
+            m.assertEqual(atoms[1].image.url, image.url)
+            m.assertEqual(atoms[2].text, "b")
+            m.assertTrue(atoms[2].x = atoms[0].width + 40)
+            m.assertTrue(flow.height >= 35)
+            wrapped = m.flow({ text: "ab", images: [image], font_size: 12 }, 41)
+            m.assertTrue(wrapped.lines.Count() > 1)
+        end function
+
+        @it("lays out multiple images in empty text without covering one another")
+        function _()
+            images = [{ start: 0, url: "a.png", width: { type: "fixed", value: 20 } }, { start: 0, url: "b.png", width: { type: "fixed", value: 30 } }]
+            flow = m.flow({ text: "", images: images })
+            m.assertTrue(flow.width = 50)
+            m.assertTrue(flow.lines[0].atoms[1].x = 20)
+        end function
+
+        @it("renders letter spacing as positioned glyphs and includes it in wrapping")
+        function _()
+            plain = m.flow({ text: "abc", font_size: 20 })
+            spaced = m.flow({ text: "abc", font_size: 20, letter_spacing: 0.25 })
+            m.assertTrue(spaced.width > plain.width)
+            m.assertEqual(DKV_TextRuns(spaced.lines[0].atoms).Count(), 3)
+            atoms = spaced.lines[0].atoms
+            m.assertTrue(atoms[1].x = atoms[0].width)
+            m.assertTrue(m.flow({ text: "abc", font_size: 20, letter_spacing: 0.25 }, plain.width).lines.Count() > 1)
+        end function
+
+        @it("retains combining characters flags and joined emoji as atomic clusters")
+        function _()
+            clusters = DKV_TextClusters("a" + Chr(769) + "b")
+            m.assertEqual(clusters.Count(), 2)
+            m.assertEqual(clusters[0].text, "a" + Chr(769))
+            m.assertEqual(DKV_TextClusters(Chr(&h1F469) + Chr(&h200D) + Chr(&h1F4BB)).Count(), 1)
+            m.assertEqual(DKV_TextClusters(Chr(&h1F1FA) + Chr(&h1F1F8)).Count(), 1)
+        end function
+
+        @it("applies custom ellipsis text styles and inline images on the last visible line")
+        function _()
+            div = {
+                text: "abcdefghijklmnopqrstuvwxyz", max_lines: 1, font_size: 12
+                ellipsis: { text: "..", ranges: [{ start: 0, end: 2, text_color: "#FFFF0000" }], images: [{ start: 2, url: "more.png", width: { type: "fixed", value: 8 }, height: { type: "fixed", value: 8 } }] }
+            }
+            flow = m.flow(div, 90)
+            m.assertTrue(flow.truncated)
+            m.assertEqual(flow.lines.Count(), 1)
+            atoms = flow.lines[0].atoms
+            m.assertEqual(atoms[atoms.Count() - 3].style.color, "#FFFF0000")
+            m.assertEqual(atoms[atoms.Count() - 1].image.url, "more.png")
+            m.assertTrue(flow.width <= 90)
+        end function
+
+        @it("supports start middle word and disabled truncation without platform ellipsis APIs")
+        function _()
+            atoms = DKTM_FixedAtoms("one two three", 10)
+            marker = DKTM_FixedAtoms(".", 10)
+            m.assertEqual(DKTM_AtomsText(DKV_TruncateAtoms(atoms, atoms, marker, 60, "start", "grapheme")), ".three")
+            m.assertEqual(DKTM_AtomsText(DKV_TruncateAtoms(atoms, atoms, marker, 60, "middle", "grapheme")), "one.ee")
+            m.assertEqual(DKTM_AtomsText(DKV_TruncateAtoms(atoms, [], marker, 70, "end", "word")), "one.")
+            flow = m.flow({ text: "a" + Chr(10) + "b", max_lines: 1, truncate: "none" }, 80)
+            m.assertFalse(flow.truncated)
+            m.assertEqual(DKTM_LineText(flow.lines[0]), "a")
+        end function
+
+        @it("fits an oversized custom marker and applies height based ellipsizing")
+        function _()
+            atoms = DKTM_FixedAtoms("abcdef", 10)
+            marker = DKTM_FixedAtoms("marker", 10)
+            m.assertEqual(DKTM_AtomsText(DKV_TruncateAtoms(atoms, [], marker, 25, "end", "grapheme")), "ma")
+            div = { text: "a" + Chr(10) + "b" + Chr(10) + "c", auto_ellipsize: true, line_height: 20, ellipsis: { text: "." } }
+            flow = m.flow(div, 100, 40)
+            m.assertEqual(flow.lines.Count(), 2)
+            m.assertTrue(flow.truncated)
+            m.assertEqual(DKTM_LineText(flow.lines[1]), "b.")
+        end function
+
+        @it("does not collapse adaptive max lines until the hidden line threshold is exceeded")
+        function _()
+            div = { text: "a" + Chr(10) + "b" + Chr(10) + "c", max_lines: 1, min_hidden_lines: 2, ellipsis: { text: "." } }
+            flow = m.flow(div, 100)
+            m.assertEqual(flow.lines.Count(), 3)
+            m.assertFalse(flow.truncated)
+            div.text = div.text + Chr(10) + "d"
+            flow = m.flow(div, 100)
+            m.assertEqual(flow.lines.Count(), 1)
+            m.assertTrue(flow.truncated)
+            m.assertEqual(DKTM_LineText(flow.lines[0]), "a.")
+        end function
+
+        @it("uses grapheme truncation beyond word wraps and does not create whitespace only wrap lines")
+        function _()
+            div = { text: "one two three", max_lines: 1, font_size: 20, ellipsis: { text: "." } }
+            style = DKL_TextStyle(DKV_UnitCtx(m.r), div)
+            width = DKV_TextWidth(m.r, "one t.", style)
+            flow = m.flow(div, width)
+            m.assertEqual(DKTM_LineText(flow.lines[0]), "one t.")
+            m.assertTrue(flow.width <= width)
+            div = { text: "one one", font_size: 20 }
+            flow = m.flow(div, DKV_TextWidth(m.r, "one", style))
+            m.assertEqual(flow.lines.Count(), 2)
+            m.assertEqual(DKTM_LineText(flow.lines[1]), "one")
+        end function
+
+        @it("draws range backgrounds underline and strike on every affected line")
+        function _()
+            div = {
+                type: "text", text: "ab" + Chr(10) + "cd", font_size: 16, underline: "single", strike: "single"
+                ranges: [{ start: 0, end: 5, background: { type: "solid", color: "#FFFF0000" } }]
+                width: { type: "fixed", value: 100 }, height: { type: "fixed", value: 100 }
+            }
+            DKV_Render(m.r, div)
+            rec = m.r.nodes["0"]
+            layer = rec.ext.layer
+            groups = 0
+            rectangles = 0
+            labels = 0
+            for each child in layer.getChildren(-1, 0)
+                if child.subtype() = "Group" then groups = groups + 1
+                if child.subtype() = "Rectangle" then rectangles = rectangles + 1
+                if child.subtype() = "Label" then labels = labels + 1
+            end for
+            m.assertEqual(groups, 2)
+            m.assertEqual(rectangles, 4)
+            m.assertEqual(labels, 2)
+            m.assertEqual(rec.ext.textFlow.lines.Count(), 2)
+        end function
+
+        @it("preserves literal markup and merges backgrounds across font style boundaries")
+        function _()
+            div = { type: "text", text: "<x>", ranges: [{ start: 0, end: 3, background: { type: "solid", color: "#FFFF0000" } }, { start: 1, end: 2, font_weight: "bold" }], width: { type: "fixed", value: 100 }, height: { type: "fixed", value: 40 } }
+            DKV_Render(m.r, div)
+            layer = m.r.nodes["0"].ext.layer
+            m.assertEqual(layer.getChildCount(), 4)
+            m.assertEqual(layer.getChild(1).text, "<")
+            m.assertEqual(layer.getChild(2).text, "x")
+            m.assertEqual(layer.getChild(3).text, ">")
+        end function
+
+        @it("exposes only visible link and ellipsis hit regions after truncation")
+        function _()
+            div = {
+                type: "text", text: "abcdef", max_lines: 1
+                ranges: [{ start: 5, end: 6, actions: [{ log_id: "hidden", url: "https://example.com/hidden" }] }]
+                ellipsis: { text: ".", actions: [{ log_id: "more", url: "https://example.com/more" }] }
+                width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 30 }
+            }
+            DKV_Render(m.r, div)
+            links = m.r.nodes["0"].ext.textLinks
+            m.assertEqual(links.Count(), 1)
+            m.assertEqual(links[0].actions[0].log_id, "more")
+            m.assertTrue(links[0].w > 0)
+            m.assertTrue(links[0].x + links[0].w <= 20)
+        end function
+
+        @describe("GIF frame sequences")
+
+        @it("rejects raw GIF frames and malformed prepared sequences")
+        function _()
+            m.assertInvalid(DKV_GifSequence(invalid))
+            m.assertInvalid(DKV_GifSequence({ frames: [] }))
+            m.assertInvalid(DKV_GifSequence({ frames: [{ uri: "raw.gif", duration: 100 }] }))
+            m.assertInvalid(DKV_GifSequence({ frames: [{ uri: "RAW.GIF?x=1", duration: 100 }] }))
+            m.assertInvalid(DKV_GifSequence({ frames: [{ uri: "a.png", duration: 0 }] }))
+            m.assertInvalid(DKV_GifSequence({ frames: [{ uri: "a.png", duration: 100 }], loopCount: -1 }))
+        end function
+
+        @it("preserves variable frame durations and finite loop counts")
+        function _()
+            sequence = DKV_GifSequence({ frames: [{ uri: "a.png", duration: 100 }, { uri: "b.png", duration: 250 }], loopCount: 1 })
+            m.assertEqual(sequence.frames[0].duration, 0.1)
+            m.assertEqual(sequence.frames[1].duration, 0.25)
+            m.assertTrue(DKV_GifAdvance(sequence))
+            m.assertEqual(sequence.index, 1)
+            m.assertFalse(DKV_GifAdvance(sequence))
+            m.assertTrue(sequence.finished)
+            m.assertEqual(sequence.index, 1)
+            m.assertFalse(DKV_GifAdvance(sequence))
+            infinite = DKV_GifSequence({ frames: [{ uri: "a.png", duration: 100 }, { uri: "b.png", duration: 100 }] })
+            m.assertTrue(DKV_GifAdvance(infinite))
+            m.assertTrue(DKV_GifAdvance(infinite))
+            m.assertEqual(infinite.index, 0)
+            m.assertFalse(infinite.finished)
+        end function
+
+        @it("reports raw GIF support honestly instead of sending GIF bytes to Poster")
+        function _()
+            m.r.host = { events: [], onViewEvent: DKTM_ViewEvent }
+            div = { type: "gif", gif_url: "pkg:/unsupported.gif", width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 20 } }
+            DKV_Render(m.r, div)
+            ext = m.r.nodes["0"].ext
+            m.assertInvalid(ext.poster)
+            m.assertFalse(ext.loaded)
+            m.assertEqual(m.r.host.events[0].name, "image_failed")
+            m.assertEqual(m.r.host.events[0].data.reason, "gif_requires_decoded_frames")
+            DKV_Render(m.r, div)
+            m.assertEqual(m.r.host.events.Count(), 1)
+        end function
+
+        @it("uses real Poster frame visibility and a one shot Timer for each duration")
+        function _()
+            m.r.options.gifFrames = { "pkg:/animation.gif": { frames: [{ uri: "pkg:/a.png", duration: 100 }, { uri: "pkg:/b.png", duration: 250 }], loopCount: 1 } }
+            m.r.options.disableMedia = false
+            m.r.options.animations = true
+            div = { type: "gif", gif_url: "pkg:/animation.gif", width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 20 } }
+            DKV_Render(m.r, div)
+            rec = m.r.nodes["0"]
+            rec.ext.loaded = true
+            rec.ext.bitmap = { w: 10, h: 10 }
+            DKV_PlaceGifFrame(m.r, rec)
+            DKV_ScheduleGifFrame(m.r, rec)
+            m.assertEqual(rec.ext.gifTimer.repeat, false)
+            m.assertEqual(rec.ext.gifTimer.duration, 0.1)
+            m.assertTrue(rec.ext.gifPosters[0].visible)
+            m.assertFalse(rec.ext.gifPosters[1].visible)
+            callback = { dkv: m.r, onTimer: DKV_OnGifTimer }
+            event = { node: rec.ext.gifTimer, getRoSGNode: DKTM_EventNode }
+            callback.onTimer(event)
+            m.assertFalse(rec.ext.gifPosters[0].visible)
+            m.assertTrue(rec.ext.gifPosters[1].visible)
+            m.assertEqual(rec.ext.gifTimer.duration, 0.25)
+            callback.onTimer(event)
+            m.assertTrue(rec.ext.gif.finished)
+            m.assertEqual(rec.ext.gifTimer.control, "stop")
+        end function
+
+        @describe("video source and scaling")
+
+        @it("does not disguise unknown MIME types as MP4 or match extensions in query strings")
+        function _()
+            m.assertEqual(DKV_StreamFormat("VIDEO/MP4; codecs=avc1", "https://example.com/stream"), "mp4")
+            m.assertEqual(DKV_StreamFormat("video/webm", "https://example.com/file.mp4"), "")
+            m.assertEqual(DKV_StreamFormat("", "https://example.com/unknown?name=file.mp4"), "")
+            m.assertEqual(DKV_StreamFormat("", "https://example.com/FILE.M3U8?token=x"), "hls")
+            m.assertEqual(DKV_StreamFormat("video/unknown", "https://example.com/stream"), "")
+            chosen = DKV_PickVideoSource([{ url: "bad.webm", mime_type: "video/webm", bitrate: 999 }, { url: "good.mpd", mime_type: "application/dash+xml", bitrate: 100, resolution: { width: 640, height: 360 } }])
+            m.assertEqual(chosen.url, "good.mpd")
+            m.assertEqual(chosen.resolution.width, 640)
+        end function
+
+        @it("computes centered fit fill and no scale windows from encoded resolution")
+        function _()
+            resolution = { type: "resolution", width: 200, height: 100 }
+            fitted = DKV_VideoBox(100, 100, resolution, "fit", 1)
+            m.assertTrue(fitted.x = 0 and fitted.y = 25 and fitted.w = 100 and fitted.h = 50)
+            filled = DKV_VideoBox(100, 100, resolution, "fill", 1)
+            m.assertTrue(filled.x = -50 and filled.y = 0 and filled.w = 200 and filled.h = 100)
+            natural = DKV_VideoBox(100, 100, resolution, "no_scale", 2)
+            m.assertTrue(natural.x = -150 and natural.y = -50 and natural.w = 400 and natural.h = 200)
+            m.assertTrue(DKV_VideoBox(100, 100, invalid, "fit", 1).supported)
+            m.assertFalse(DKV_VideoBox(100, 100, invalid, "fill", 1).supported)
+        end function
+
+    end class
+
+end namespace
+
+function DKTM_AtomsText(atoms as object) as string
+    text = ""
+    for each atom in atoms
+        text = text + atom.text
+    end for
+    return text
+end function
+
+function DKTM_LineText(line as object) as string
+    return DKTM_AtomsText(line.atoms)
+end function
+
+function DKTM_FixedAtoms(text as string, width as dynamic) as object
+    atoms = []
+    for i = 1 to Len(text)
+        ch = Mid(text, i, 1)
+        atoms.Push({ text: ch, width: width, breakAfter: ch = " " })
+    end for
+    return atoms
+end function
+
+sub DKTM_ViewEvent(name as string, path as string, data as dynamic)
+    m.events.Push({ name: name, path: path, data: data })
+end sub
+
+function DKTM_EventNode() as object
+    return m.node
+end function
