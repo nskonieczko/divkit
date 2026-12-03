@@ -1,0 +1,22 @@
+{
+  "rootDir": "src",
+  "files": [
+    "manifest",
+    "source/**/*",
+    "!source/tests/**/*",
+    "components/**/*",
+    "images/**/*",
+    {
+      "src": "../../../test_data/samples/**/*.json",
+      "dest": "pkg_samples"
+    }
+  ],
+  "stagingDir": "build/channel",
+  "outFile": "out/divkit-roku.zip",
+  "retainStagingDir": true,
+  "diagnosticFilters": [
+    {
+      "src": "**/rooibos/**/*"
+    }
+  ]
+}

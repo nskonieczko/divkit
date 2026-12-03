@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="MainScene" extends="Scene">
+    <interface>
+        <field id="samplePath" type="string" onChange="onSamplePathChanged" />
+    </interface>
+    <script type="text/brightscript" uri="MainScene.bs" />
+    <children>
+        <DivKitView id="divkit" width="1920" height="1080" />
+    </children>
+</component>

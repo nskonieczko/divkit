@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DivKitView" extends="Group">
+    <interface>
+        <field id="json" type="string" onChange="onJsonChanged" />
+        <field id="width" type="float" value="1920" />
+        <field id="height" type="float" value="1080" />
+        <field id="action" type="assocarray" alwaysNotify="true" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/source/divkit/DKVersion.bs" />
+    <script type="text/brightscript" uri="DivKitView.bs" />
+</component>

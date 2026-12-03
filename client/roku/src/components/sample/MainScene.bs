@@ -1,0 +1,23 @@
+sub init()
+    m.divkit = m.top.findNode("divkit")
+    m.divkit.observeField("action", "onDivAction")
+    loadSample("pkg:/pkg_samples/hello_world.json")
+    m.divkit.setFocus(true)
+end sub
+
+sub onSamplePathChanged()
+    loadSample(m.top.samplePath)
+end sub
+
+sub loadSample(path as string)
+    text = ReadAsciiFile(path)
+    if text = "" then
+        ? "[DivKit sample] Unable to read "; path
+        return
+    end if
+    m.divkit.json = text
+end sub
+
+sub onDivAction(event as object)
+    ? "[DivKit sample] action: "; FormatJson(event.getData())
+end sub
