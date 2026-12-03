@@ -1,0 +1,53 @@
+' One Task per request. Set cancelled=true rather than STOP for cooperative
+' cleanup. The renderer releases retained responses with DKVP_ReleaseResult,
+' including failed/canceled results when cleanupError signals a retry.
+' Never reuse a URI (Poster texture caching).
+sub DKVP_TaskRun()
+    response = { id: invalid, uri: "", ownershipToken: "", width: 0, height: 0, offsetX: 0, offsetY: 0, error: "", cleanupError: "" }
+    try
+        request = m.top.request
+        if type(request) <> "roAssociativeArray" then throw "visual_invalid_request"
+        response.id = request.id
+        if response.id = invalid then throw "visual_invalid_request"
+        cancel = { owner: m.top, isCancelled: DKVP_TaskCancelled }
+        DKVP_CheckCancel(cancel)
+        if type(request.job) <> "roAssociativeArray" then throw "visual_invalid_job"
+        if request.job.type = "shimmer"
+            result = DKXS_Raster(request.job, cancel)
+        else
+            result = DKVP_Render(request.job, cancel)
+        end if
+        if not result.ok then throw result.error
+        DKVP_CheckCancel(cancel)
+        response.ownershipToken = CreateObject("roDeviceInfo").GetRandomUUID()
+        response.uri = "tmp:/dkvvisual_" + response.ownershipToken + ".png"
+        bytes = DKVG_Png(result.pixels, result.width, result.height)
+        DKVP_CheckCancel(cancel)
+        if not bytes.WriteFile(response.uri) then throw "visual_write_failed"
+        DKVP_CheckCancel(cancel)
+        response.width = result.width
+        response.height = result.height
+        response.offsetX = result.offsetX
+        response.offsetY = result.offsetY
+    catch e
+        response.error = DKVP_Error(e)
+    end try
+    if m.top.cancelled
+        response.error = "visual_cancelled"
+    end if
+    if response.error <> ""
+        if not DKVP_ReleaseResult(response) then response.cleanupError = "visual_cleanup_failed"
+    end if
+    m.top.response = response
+    ' Close the publication race: either the observer sees a canceled request
+    ' and deletes its URI, or cancellation was already visible to this Task.
+    if m.top.cancelled and response.uri <> ""
+        if not DKVP_ReleaseResult(response) then response.cleanupError = "visual_cleanup_failed"
+        response.error = "visual_cancelled"
+        m.top.response = response
+    end if
+end sub
+
+function DKVP_TaskCancelled() as boolean
+    return m.owner.cancelled
+end function

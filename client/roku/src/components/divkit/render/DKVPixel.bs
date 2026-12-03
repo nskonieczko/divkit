@@ -1,0 +1,480 @@
+' Pixel-edge coordinates, straight RGBA8888 output, premultiplied sRGB interpolation.
+' width/height, corners, blur and offsets are resolved device pixels. Radial
+' schema lengths use scale (dp), scale*fontScale (sp), or 1 (px).
+' DKVP_Prepare / DKVP_Sample do not allocate a bitmap. Prepare/Render report
+' errors; Sample/Coverage take a successfully prepared job and may throw.
+function DKVP_Prepare(job as dynamic) as object
+    try
+        if type(job) <> "roAssociativeArray" then throw "visual_invalid_job"
+        job = DKVP_Normalize(job)
+        p = {
+            ok: true, error: "", kind: job.type
+            width: DKVP_Number(job.width), height: DKVP_Number(job.height)
+            scale: DKVP_DefaultNumber(job, "scale", 1)
+            fontScale: DKVP_DefaultNumber(job, "fontScale", 1)
+            offsetX: 0, offsetY: 0
+        }
+        if p.width <= 0 or p.height <= 0 or p.scale <= 0 or p.fontScale <= 0 then throw "visual_invalid_size"
+        if p.kind <> "gradient" and p.kind <> "radial_gradient" and p.kind <> "shadow" and p.kind <> "mask" then throw "visual_unsupported_type"
+        p.rasterWidth = DKVP_Ceil(p.width)
+        p.rasterHeight = DKVP_Ceil(p.height)
+        p.corners = DKVP_Corners(job, p.width, p.height)
+        p.rounded = false
+        for each radius in p.corners
+            if radius > 0 then p.rounded = true
+        end for
+        p.limits = {
+            maxDimension: DKVP_Limit(job, "maxDimension", 8192)
+            maxPixels: DKVP_Limit(job, "maxPixels", 4194304)
+            maxWorkingBytes: DKVP_Limit(job, "maxWorkingBytes", 402653184)
+            maxOperations: DKVP_Limit(job, "maxOperations", 2000000000)
+            maxKernelRadius: DKVP_Limit(job, "maxKernelRadius", 512)
+            maxStops: DKVP_Limit(job, "maxStops", 4096)
+        }
+        if p.width > p.limits.maxDimension or p.height > p.limits.maxDimension then throw "visual_pixel_limit"
+        if p.width * p.height > p.limits.maxPixels then throw "visual_pixel_limit"
+        if p.kind = "shadow"
+            DKVP_PrepareShadow(p, job)
+        else if p.kind <> "mask"
+            p.stops = DKVP_Stops(job, p.limits.maxStops)
+            if p.kind = "gradient"
+                direction = DKVP_Direction(DKVP_DefaultNumber(job, "angle", 0))
+                p.dx = direction[0]
+                p.dy = direction[1]
+                p.length = Abs(p.width * p.dx) + Abs(p.height * p.dy)
+            else
+                p.cx = DKVP_Center(job.center_x, p.width, p)
+                p.cy = DKVP_Center(job.center_y, p.height, p)
+                p.radius = DKVP_Radius(job.radius, p)
+            end if
+        end if
+        pixels# = p.rasterWidth * CDbl(p.rasterHeight)
+        if p.rasterWidth > p.limits.maxDimension or p.rasterHeight > p.limits.maxDimension or pixels# > p.limits.maxPixels then throw "visual_pixel_limit"
+        ' Conservative allowance includes boxed convolution values and the
+        ' existing PNG writer's scanline/zlib/chunk copies, not just RGBA.
+        bytesPerPixel = 28
+        operations# = pixels# * 8
+        if p.kind = "shadow" and p.support > 0
+            bytesPerPixel = 96
+            operations# = pixels# * (2 * (2 * p.support + 1) + 8)
+        end if
+        if pixels# * bytesPerPixel > p.limits.maxWorkingBytes then throw "visual_memory_limit"
+        if operations# > p.limits.maxOperations then throw "visual_operation_limit"
+        return p
+    catch e
+        return { ok: false, error: DKVP_Error(e) }
+    end try
+end function
+
+function DKVP_Render(job as dynamic, cancel = invalid as dynamic) as object
+    p = DKVP_Prepare(job)
+    if not p.ok then return p
+    try
+        DKVP_CheckCancel(cancel)
+        if p.kind = "shadow" then return DKVP_RenderShadow(p, cancel)
+        pixels = CreateObject("roByteArray")
+        white = [255, 255, 255, 255]
+        for y = 0 to p.rasterHeight - 1
+            DKVP_CheckCancel(cancel)
+            for x = 0 to p.rasterWidth - 1
+                color = white
+                if p.kind <> "mask" then color = DKVP_Sample(p, x + 0.5#, y + 0.5#)
+                coverage# = DKVP_Coverage(p, x, y)
+                DKVP_PushPixel(pixels, color, coverage#)
+            end for
+        end for
+        DKVP_CheckCancel(cancel)
+        return DKVP_Result(p, pixels)
+    catch e
+        return { ok: false, error: DKVP_Error(e) }
+    end try
+end function
+
+' Integration form: {kind, width,height, background|shadow, radii:{tl,tr,br,bl},
+' scale,fontScale,limits}. Direct schema jobs with type/corners remain useful
+' to pure callers. Only schema lengths are scaled; outer geometry is pixels.
+function DKVP_Normalize(job as object) as object
+    if job.kind = invalid then return job
+    result = {}
+    if job.kind = "gradient"
+        if type(job.background) <> "roAssociativeArray" then throw "visual_invalid_background"
+        result.Append(job.background)
+    else if job.kind = "shadow"
+        if type(job.shadow) <> "roAssociativeArray" then throw "visual_invalid_shadow"
+        result.Append(job.shadow)
+        result.type = "shadow"
+        context = {
+            scale: DKVP_DefaultNumber(job, "scale", 1)
+            fontScale: DKVP_DefaultNumber(job, "fontScale", 1)
+        }
+        result.blur = DKVP_DefaultNumber(result, "blur", 2) * context.scale
+        result.offsetX = 0
+        result.offsetY = context.scale
+        if type(result.offset) <> "roAssociativeArray" then throw "visual_invalid_offset"
+        result.offsetX = DKVP_Length(result.offset.x, context)
+        result.offsetY = DKVP_Length(result.offset.y, context)
+    else if job.kind = "mask"
+        result.type = "mask"
+    else
+        throw "visual_unsupported_type"
+    end if
+    for each key in ["width", "height", "scale", "fontScale", "limits", "mask", "pixels", "sourceUri"]
+        if job[key] <> invalid then result[key] = job[key]
+    end for
+    if job.radii <> invalid
+        if type(job.radii) <> "roAssociativeArray" then throw "visual_invalid_corner"
+        result.corners = { topLeft: job.radii.tl, topRight: job.radii.tr, bottomRight: job.radii.br, bottomLeft: job.radii.bl }
+    end if
+    return result
+end function
+
+' Returns floating [r,g,b,a], each in [0,255], without clipping to the shape.
+function DKVP_Sample(p as object, x as double, y as double) as object
+    if p.kind = "gradient"
+        t# = 0.5# + ((x - p.width / 2#) * p.dx + (y - p.height / 2#) * p.dy) / p.length
+    else if p.kind = "radial_gradient"
+        deltaX# = x - p.cx
+        deltaY# = y - p.cy
+        distance# = DKVP_Sqrt(deltaX# * deltaX# + deltaY# * deltaY#)
+        if p.radius = 0
+            if distance# = 0 then return p.stops[0].color
+            return p.stops[p.stops.Count() - 1].color
+        end if
+        t# = distance# / p.radius
+    else
+        throw "visual_not_gradient"
+    end if
+    return DKVP_ColorAt(p.stops, t#)
+end function
+
+function DKVP_ColorAt(stops as object, t as double) as object
+    if t < stops[0].position then return stops[0].color
+    ' Upper bound: the last of coincident stops wins exactly at the boundary.
+    low = 0
+    high = stops.Count()
+    while low < high
+        middle = (low + high) \ 2
+        if stops[middle].position <= t
+            low = middle + 1
+        else
+            high = middle
+        end if
+    end while
+    if low = stops.Count() then return stops[low - 1].color
+    left = stops[low - 1]
+    right = stops[low]
+    f# = (t - left.position) / (right.position - left.position)
+    alpha# = left.color[3] * (1# - f#) + right.color[3] * f#
+    if alpha# <= 0 then return [0, 0, 0, 0]
+    result = []
+    for channel = 0 to 2
+        result.Push((left.color[channel] * left.color[3] * (1# - f#) + right.color[channel] * right.color[3] * f#) / alpha#)
+    end for
+    result.Push(alpha#)
+    return result
+end function
+
+function DKVP_Stops(job as object, maxStops as integer) as object
+    mapped = job.color_map <> invalid
+    source = job.colors
+    if mapped then source = job.color_map
+    if type(source) <> "roArray" then throw "visual_invalid_stops"
+    if source.Count() < 2 then throw "visual_invalid_stops"
+    if source.Count() > maxStops then throw "visual_stop_limit"
+    result = []
+    for i = 0 to source.Count() - 1
+        position# = CDbl(i) / (source.Count() - 1)
+        color = source[i]
+        if mapped
+            if type(source[i]) <> "roAssociativeArray" then throw "visual_invalid_stop"
+            position# = DKVP_Number(source[i].position)
+            if position# < 0 or position# > 1 then throw "visual_invalid_stop"
+            color = source[i].color
+        end if
+        entry = { position: position#, color: DKVP_Color(color) }
+        ' Stable insertion, deliberately no epsilon equality for nearby stops.
+        at = result.Count()
+        result.Push(entry)
+        while at > 0
+            if result[at - 1].position <= position# then exit while
+            result[at] = result[at - 1]
+            at = at - 1
+        end while
+        result[at] = entry
+    end for
+    return result
+end function
+
+function DKVP_Color(value as dynamic) as object
+    if type(value) <> "String" and type(value) <> "roString" then throw "visual_invalid_color"
+    text = LCase(value)
+    if Left(text, 1) <> "#" then throw "visual_invalid_color"
+    text = Mid(text, 2)
+    if Len(text) <> 6 and Len(text) <> 8 then throw "visual_invalid_color"
+    for i = 1 to Len(text)
+        if Instr(1, "0123456789abcdef", Mid(text, i, 1)) = 0 then throw "visual_invalid_color"
+    end for
+    bytes = CreateObject("roByteArray")
+    bytes.FromHexString(text)
+    if bytes.Count() = 3 then return [bytes[0], bytes[1], bytes[2], 255]
+    ' DivKit eight-digit colors are ARGB, not CSS RRGGBBAA.
+    return [bytes[1], bytes[2], bytes[3], bytes[0]]
+end function
+
+function DKVP_Center(value as dynamic, dimension as double, p as object) as double
+    if value = invalid then return dimension / 2#
+    if type(value) <> "roAssociativeArray" then throw "visual_invalid_center"
+    if value.type = "relative" then return DKVP_Number(value.value) * dimension
+    if value.type = "fixed" then return DKVP_Length(value, p)
+    throw "visual_invalid_center"
+end function
+
+function DKVP_Radius(value as dynamic, p as object) as double
+    if value = invalid then value = { type: "relative", value: "farthest_corner" }
+    if type(value) <> "roAssociativeArray" then throw "visual_invalid_radius"
+    if value.type = "fixed"
+        radius# = DKVP_Length(value, p)
+        if radius# < 0 then throw "visual_invalid_radius"
+        return radius#
+    end if
+    if value.type <> "relative" then throw "visual_invalid_radius"
+    nearX# = DKVP_Min(Abs(p.cx), Abs(p.width - p.cx))
+    nearY# = DKVP_Min(Abs(p.cy), Abs(p.height - p.cy))
+    farX# = DKVP_Max(Abs(p.cx), Abs(p.width - p.cx))
+    farY# = DKVP_Max(Abs(p.cy), Abs(p.height - p.cy))
+    if value.value = "nearest_side" then return DKVP_Min(nearX#, nearY#)
+    if value.value = "farthest_side" then return DKVP_Max(farX#, farY#)
+    if value.value = "nearest_corner" then return DKVP_Sqrt(nearX# ^ 2 + nearY# ^ 2)
+    if value.value = "farthest_corner" then return DKVP_Sqrt(farX# ^ 2 + farY# ^ 2)
+    throw "visual_invalid_radius"
+end function
+
+function DKVP_Length(value as object, p as object) as double
+    number# = DKVP_Number(value.value)
+    unit = value.unit
+    if unit = invalid or unit = "dp" then return number# * p.scale
+    if unit = "sp" then return number# * p.scale * p.fontScale
+    if unit = "px" then return number#
+    throw "visual_unsupported_unit"
+end function
+
+function DKVP_Corners(job as object, width as double, height as double) as object
+    corners = job.corners
+    result = [0#, 0#, 0#, 0#]
+    if corners = invalid then return result
+    names = ["topLeft", "topRight", "bottomRight", "bottomLeft"]
+    for i = 0 to 3
+        value = corners
+        if type(corners) = "roAssociativeArray"
+            value = corners[names[i]]
+            if value = invalid then value = 0
+        end if
+        result[i] = DKVP_Number(value)
+        if result[i] < 0 then throw "visual_invalid_corner"
+    end for
+    ' CSS overlapping-corner reduction uses one common factor, not four clamps.
+    factor# = 1#
+    spans = [width, height, width, height]
+    for i = 0 to 3
+        total# = result[i] + result[(i + 1) mod 4]
+        if total# > 0 then factor# = DKVP_Min(factor#, spans[i] / total#)
+    end for
+    for i = 0 to 3
+        result[i] = result[i] * factor#
+    end for
+    return result
+end function
+
+' Exact pixel area of a circular-corner rounded rectangle (not supersampling).
+function DKVP_Coverage(p as object, x as double, y as double) as double
+    return DKVP_RectArea(p, x, y, x + 1#, y + 1#)
+end function
+
+function DKVP_RectArea(p as object, left as double, top as double, right as double, bottom as double) as double
+    x0# = DKVP_Max(0, left)
+    y0# = DKVP_Max(0, top)
+    x1# = DKVP_Min(p.width, right)
+    y1# = DKVP_Min(p.height, bottom)
+    if x1# <= x0# or y1# <= y0# then return 0#
+    area# = (x1# - x0#) * (y1# - y0#)
+    if p.rounded = false then return area#
+    for i = 0 to 3
+        r# = p.corners[i]
+        if r# > 0
+            if i = 0 or i = 3
+                a# = DKVP_Max(0, r# - x1#)
+                b# = DKVP_Min(r#, r# - x0#)
+            else
+                a# = DKVP_Max(0, x0# - (p.width - r#))
+                b# = DKVP_Min(r#, x1# - (p.width - r#))
+            end if
+            if i = 0 or i = 1
+                c# = DKVP_Max(0, r# - y1#)
+                d# = DKVP_Min(r#, r# - y0#)
+            else
+                c# = DKVP_Max(0, y0# - (p.height - r#))
+                d# = DKVP_Min(r#, y1# - (p.height - r#))
+            end if
+            if b# > a# and d# > c#
+                area# = area# - (b# - a#) * (d# - c#) + DKVP_CircleRectArea(r#, a#, c#, b#, d#)
+            end if
+        end if
+    end for
+    return DKVP_Max(0, DKVP_Min((x1# - x0#) * (y1# - y0#), area#))
+end function
+
+' Intersection of a first-quadrant rectangle and a disk centered at the origin.
+function DKVP_CircleRectArea(r as double, x0 as double, y0 as double, x1 as double, y1 as double) as double
+    if x1 * x1 + y1 * y1 <= r * r then return (x1 - x0) * (y1 - y0)
+    if x0 * x0 + y0 * y0 >= r * r then return 0#
+    full# = DKVP_Sqrt(DKVP_Max(0, r * r - y1 * y1))
+    empty# = DKVP_Sqrt(DKVP_Max(0, r * r - y0 * y0))
+    a# = DKVP_Min(x1, DKVP_Max(x0, full#))
+    b# = DKVP_Min(x1, DKVP_Max(a#, empty#))
+    return (a# - x0) * (y1 - y0) + DKVP_CircleIntegral(r, b#) - DKVP_CircleIntegral(r, a#) - y0 * (b# - a#)
+end function
+
+function DKVP_CircleIntegral(r as double, x as double) as double
+    height# = DKVP_Sqrt(DKVP_Max(0, r * r - x * x))
+    if height# = 0
+        angle# = DKVP_Pi() / 2#
+    else
+        angle# = DKVP_Atan(x / height#)
+    end if
+    return (x * height# + r * r * angle#) / 2#
+end function
+
+' Roku math intrinsics return single precision. Refinement and range-reduced
+' series avoid losing whole alpha levels when subtracting large circle areas.
+function DKVP_Sqrt(number as double) as double
+    if number < 0 or number - number <> 0 then throw "visual_invalid_number"
+    if number = 0 then return 0#
+    scaled# = number
+    factor# = 1#
+    while scaled# < 1# / 10000#
+        scaled# = scaled# * 100000000#
+        factor# = factor# / 10000#
+    end while
+    while scaled# > 100000000#
+        scaled# = scaled# / 100000000#
+        factor# = factor# * 10000#
+    end while
+    value# = Sqr(scaled#)
+    value# = (value# + scaled# / value#) / 2#
+    value# = (value# + scaled# / value#) / 2#
+    return value# * factor#
+end function
+
+function DKVP_Pi() as double
+    ' Integer operands preserve precision even in interpreters that parse #
+    ' decimal literals through a single-precision intermediate.
+    numerator# = 141592653
+    denominator# = 1000000000
+    return 3# + numerator# / denominator# + 589793# / (denominator# * 1000000#)
+end function
+
+function DKVP_Atan(number as double) as double
+    x# = number
+    if x# < 0 then x# = -x#
+    reciprocal = x# > 1#
+    if reciprocal then x# = 1# / x#
+    base# = 0#
+    if x# > 0.4#
+        x# = (x# - 1#) / (x# + 1#)
+        base# = DKVP_Pi() / 4#
+    end if
+    term# = x#
+    sum# = x#
+    square# = x# * x#
+    for n = 1 to 24
+        term# = -term# * square#
+        sum# = sum# + term# / (2# * n + 1#)
+    end for
+    result# = base# + sum#
+    if reciprocal then result# = DKVP_Pi() / 2# - result#
+    if number < 0 then result# = -result#
+    return result#
+end function
+
+function DKVP_Direction(degrees as double) as object
+    reduced# = degrees - Int(degrees / 360#) * 360#
+    x# = reduced# * DKVP_Pi() / 180#
+    if x# > DKVP_Pi() then x# = x# - 2# * DKVP_Pi()
+    square# = x# * x#
+    sine# = x#
+    sineTerm# = x#
+    cosine# = 1#
+    cosineTerm# = 1#
+    for n = 1 to 18
+        sineTerm# = -sineTerm# * square# / (2# * n * (2# * n + 1#))
+        cosineTerm# = -cosineTerm# * square# / ((2# * n - 1#) * 2# * n)
+        sine# = sine# + sineTerm#
+        cosine# = cosine# + cosineTerm#
+    end for
+    return [cosine#, -sine#]
+end function
+
+sub DKVP_PushPixel(pixels as object, color as object, coverage as double)
+    alpha = DKVP_Byte(color[3] * coverage)
+    for i = 0 to 2
+        value = 0
+        if alpha > 0 then value = DKVP_Byte(color[i])
+        pixels.Push(value)
+    end for
+    pixels.Push(alpha)
+end sub
+
+function DKVP_Result(p as object, pixels as object) as object
+    return { ok: true, error: "", pixels: pixels, width: p.rasterWidth, height: p.rasterHeight, offsetX: p.offsetX, offsetY: p.offsetY }
+end function
+
+sub DKVP_CheckCancel(cancel as dynamic)
+    if cancel = invalid then return
+    if cancel.isCancelled() then throw "visual_cancelled"
+end sub
+
+function DKVP_Number(value as dynamic) as double
+    kind = type(value)
+    if kind <> "Integer" and kind <> "roInt" and kind <> "roInteger" and kind <> "LongInteger" and kind <> "roLongInteger" and kind <> "Float" and kind <> "roFloat" and kind <> "Double" and kind <> "roDouble" then throw "visual_invalid_number"
+    number# = value
+    if number# <> number# or Abs(number#) > 2147483647# then throw "visual_invalid_number"
+    return number#
+end function
+
+function DKVP_DefaultNumber(job as object, key as string, fallback as double) as double
+    if job[key] = invalid then return fallback
+    return DKVP_Number(job[key])
+end function
+
+function DKVP_Limit(job as object, key as string, fallback as integer) as integer
+    if job.limits = invalid then return fallback
+    if type(job.limits) <> "roAssociativeArray" then throw "visual_invalid_limits"
+    value# = DKVP_DefaultNumber(job.limits, key, fallback)
+    if value# <= 0 or value# <> Int(value#) then throw "visual_invalid_limits"
+    return value#
+end function
+
+function DKVP_Error(e as dynamic) as string
+    if type(e) = "roAssociativeArray"
+        if type(e.message) = "String" then return e.message
+    end if
+    return "visual_render_failed"
+end function
+
+function DKVP_Byte(value as double) as integer
+    return Int(DKVP_Max(0, DKVP_Min(255, value)) + 0.5#)
+end function
+
+function DKVP_Ceil(value as double) as integer
+    return -Int(-value)
+end function
+
+function DKVP_Min(a as double, b as double) as double
+    if a < b then return a
+    return b
+end function
+
+function DKVP_Max(a as double, b as double) as double
+    if a > b then return a
+    return b
+end function

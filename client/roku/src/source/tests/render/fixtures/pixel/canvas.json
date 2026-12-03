@@ -1,0 +1,66 @@
+[
+  {
+    "name": "non-square-30deg",
+    "job": {
+      "kind": "gradient",
+      "width": 7,
+      "height": 3,
+      "background": {
+        "type": "gradient",
+        "colors": [
+          "#000000",
+          "#FFFFFF"
+        ],
+        "angle": 30
+      }
+    },
+    "rgba": "393939ff565656ff737373ff909090ffaeaeaeffcbcbcbffe8e8e8ff282828ff454545ff626262ff7f7f7fff9d9d9dffbababaffd7d7d7ff171717ff343434ff515151ff6f6f6fff8c8c8cffa9a9a9ffc6c6c6ff"
+  },
+  {
+    "name": "non-square-137deg",
+    "job": {
+      "kind": "gradient",
+      "width": 5,
+      "height": 3,
+      "background": {
+        "type": "gradient",
+        "colors": [
+          "#FF0000",
+          "#0000FF"
+        ],
+        "angle": 137
+      }
+    },
+    "rgba": "2000dfff4000bfff61009eff82007dffa2005dff3e00c1ff5f00a0ff800080ffa0005fffc1003eff5d00a2ff7d0082ff9e0061ffbf0040ffdf0020ff"
+  },
+  {
+    "name": "radial-outside",
+    "job": {
+      "kind": "gradient",
+      "width": 4,
+      "height": 3,
+      "background": {
+        "type": "radial_gradient",
+        "colors": [
+          "#000000",
+          "#FFFFFF"
+        ],
+        "center_x": {
+          "type": "fixed",
+          "value": -1,
+          "unit": "px"
+        },
+        "center_y": {
+          "type": "fixed",
+          "value": 1,
+          "unit": "px"
+        },
+        "radius": {
+          "type": "relative",
+          "value": "farthest_corner"
+        }
+      }
+    },
+    "rgba": "4b4b4bff797979ffa7a7a7ffd6d6d6ff4b4b4bff797979ffa7a7a7ffd6d6d6ff646464ff8a8a8affb4b4b4ffe1e1e1ff"
+  }
+]

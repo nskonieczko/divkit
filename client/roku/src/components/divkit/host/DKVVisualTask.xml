@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKVVisualTask" extends="Task">
+    <interface>
+        <field id="request" type="assocarray" />
+        <field id="cancelled" type="boolean" value="false" />
+        <field id="response" type="assocarray" alwaysNotify="true" />
+    </interface>
+    <script type="text/brightscript" uri="../render/DKVPixel.bs" />
+    <script type="text/brightscript" uri="../render/DKVPixelShadow.bs" />
+    <script type="text/brightscript" uri="../render/DKVPixelResources.bs" />
+    <script type="text/brightscript" uri="../render/DKVGifDecoder.bs" />
+    <script type="text/brightscript" uri="../render/DKXShimmerRender.bs" />
+    <script type="text/brightscript" uri="DKVVisualTask.bs" />
+    <!-- Keep init component-local: worker functions also run in shared test scope. -->
+    <script type="text/brightscript"><![CDATA[
+        sub init()
+            m.top.functionName = "DKVP_TaskRun"
+        end sub
+    ]]></script>
+</component>
