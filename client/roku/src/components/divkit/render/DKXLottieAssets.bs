@@ -1,0 +1,327 @@
+' The host transports JSON off the render thread. Cache entries are installed
+' before invoking it, so even synchronous test loaders cannot duplicate requests.
+function DKX_LJson(r as object, url as string, path as string) as object
+    if r.dkxJsonCache = invalid then r.dkxJsonCache = DKV_Dict()
+    cached = r.dkxJsonCache[url]
+    if cached <> invalid then return cached
+    if r.dkxJsonCache.Count() >= 64 then return { status: "error", error: "Lottie JSON cache exceeds 64-source budget" }
+    cached = { status: "loading" }
+    r.dkxJsonCache[url] = cached
+    if Left(url, 5) = "pkg:/"
+        DKX_LCompleteJson(cached, ReadAsciiFile(url), invalid)
+    else if Left(url, 8) <> "https://" and Left(url, 7) <> "http://"
+        DKX_LCompleteJson(cached, invalid, "Unsupported Lottie JSON URL scheme")
+    else if r.host = invalid or not DKV_HasFn(r.host, "loadExtensionJson")
+        DKX_LCompleteJson(cached, invalid, "Remote Lottie JSON needs host.loadExtensionJson")
+    else
+        r.dkxJsonRequestDepth = DKX_LNumber(r.dkxJsonRequestDepth) + 1
+        try
+            accepted = r.host.loadExtensionJson(url, path)
+            if accepted = false and cached.status = "loading" then DKX_LCompleteJson(cached, invalid, "Host rejected Lottie JSON request")
+        catch e
+            DKX_LCompleteJson(cached, invalid, e.message)
+        end try
+        r.dkxJsonRequestDepth = r.dkxJsonRequestDepth - 1
+    end if
+    return cached
+end function
+
+sub DKX_LCompleteJson(cached as object, body as dynamic, error as dynamic)
+    if error <> invalid and error <> ""
+        cached.status = "error"
+        cached.error = DKL_Str(error, DKL_StrField(error, "message", "Lottie JSON request failed"))
+        return
+    end if
+    if DKL_IsString(body)
+        if Len(body) > 4 * 1024 * 1024
+            cached.status = "error"
+            cached.error = "Lottie JSON exceeds 4 MiB budget"
+            return
+        end if
+        body = ParseJson(body)
+    end if
+    if not DKL_IsAA(body)
+        cached.status = "error"
+        cached.error = "Lottie JSON response is not a composition object"
+        return
+    end if
+    cached.status = "ready"
+    cached.data = body
+end sub
+
+' Returns false for unsolicited/duplicate completions. A stale record never gets
+' painted merely because an earlier request for its old URL completed.
+function DKX_JsonLoaded(r as object, url as string, body as dynamic, error as dynamic) as boolean
+    if r.dkxJsonCache = invalid then return false
+    cached = r.dkxJsonCache[url]
+    if cached = invalid then return false
+    if cached.status <> "loading" then return false
+    DKX_LCompleteJson(cached, body, error)
+    if DKX_LNumber(r.dkxJsonRequestDepth) > 0 then return true
+    for each path in r.nodes.Keys()
+        rec = r.nodes[path]
+        if rec.dkxLottieRequestUrl = url
+            extension = DKX_Extension(rec.div, "lottie")
+            if extension <> invalid
+                params = DKX_Params(r, extension, rec.path)
+                if DKL_Get(params, "lottie_json") = invalid and DKL_StrField(params, "lottie_url") = url
+                    rec.dkxLottieSource = invalid
+                    DKX_LSync(r, rec, extension)
+                end if
+            end if
+        end if
+    end for
+    return true
+end function
+
+function DKX_LAsset(data as object, id as string) as dynamic
+    for each asset in DKL_Arr(DKL_Get(data, "assets"))
+        if DKL_StrField(asset, "id") = id then return asset
+    end for
+    return invalid
+end function
+
+sub DKX_LValidateAssets(data as object, layers as object, errors as object, chain as object, budget as object)
+    if chain.Count() > 8
+        errors.Push("Precomposition nesting exceeds 8 levels")
+        return
+    end if
+    for each layer in layers
+        budget.layers = budget.layers + 1
+        if budget.layers > 256
+            errors.Push("Expanded composition exceeds 256-layer budget")
+            return
+        end if
+        kind = DKX_LNumber(DKL_Get(layer, "ty"), -1)
+        if kind = 0 or kind = 2
+            id = DKL_StrField(layer, "refId")
+            asset = DKX_LAsset(data, id)
+            if asset = invalid
+                errors.Push("Missing asset reference: " + id)
+            else if kind = 2
+                if DKX_LNumber(DKL_Get(asset, "w")) <= 0 or DKX_LNumber(DKL_Get(asset, "h")) <= 0 or DKL_StrField(asset, "p") = "" then errors.Push("Image asset needs positive dimensions and an image path")
+                if DKX_LNumber(DKL_Get(asset, "w")) > 4096 or DKX_LNumber(DKL_Get(asset, "h")) > 4096 then errors.Push("Image asset dimensions exceed 4096")
+                path = LCase(DKL_StrField(asset, "p")).Split("?")[0].Split("#")[0]
+                if Right(path, 4) = ".gif" or Left(path, 14) = "data:image/gif" then errors.Push("Animated GIF assets require a decoded frame player")
+            else
+                repeated = false
+                for each prior in chain
+                    if prior = id then repeated = true
+                end for
+                if repeated
+                    errors.Push("Cyclic precomposition reference: " + id)
+                else if not DKL_IsArray(DKL_Get(asset, "layers"))
+                    errors.Push("Precomposition asset needs layers")
+                else
+                    nestedChain = []
+                    for each prior in chain
+                        nestedChain.Push(prior)
+                    end for
+                    nestedChain.Push(id)
+                    DKX_LValidateLayers(asset.layers, errors)
+                    DKX_LValidateAssets(data, asset.layers, errors, nestedChain, budget)
+                end if
+                for each key in ["w", "h"]
+                    size = DKX_LNumber(DKL_Get(layer, key), DKX_LNumber(DKL_Get(asset, key), data[key]))
+                    if size <= 0 or size > 4096 then errors.Push("Precomposition dimensions must be within 1..4096")
+                end for
+            end if
+        end if
+    end for
+end sub
+
+' Resolve relative exported u+p image paths against the composition's source URL.
+' Inline compositions resolve packaged relative paths from pkg:/.
+function DKX_LResolveUrl(base as string, relative as string) as string
+    lower = LCase(relative)
+    if Left(lower, 5) = "data:" or Left(lower, 5) = "pkg:/" or Left(lower, 7) = "http://" or Left(lower, 8) = "https://" then return relative
+    if base = "" then base = "pkg:/"
+    base = base.Split("?")[0].Split("#")[0]
+    scheme = Instr(1, base, "://")
+    origin = "pkg:"
+    path = "/"
+    if scheme > 0
+        slash = Instr(scheme + 3, base, "/")
+        if slash = 0
+            origin = base
+        else
+            origin = Left(base, slash - 1)
+            path = Mid(base, slash)
+        end if
+        if Left(relative, 2) = "//" then return Left(base, scheme) + relative
+    else if Left(base, 5) = "pkg:/"
+        path = Mid(base, 5)
+    else
+        return ""
+    end if
+    if Left(relative, 1) = "/"
+        path = relative
+    else
+        parts = path.Split("/")
+        parts.Pop()
+        path = parts.Join("/") + "/" + relative
+    end if
+    normalized = []
+    for each part in path.Split("/")
+        if part = ".."
+            if normalized.Count() > 0 then normalized.Pop()
+        else if part <> "" and part <> "."
+            normalized.Push(part)
+        end if
+    end for
+    return origin + "/" + normalized.Join("/")
+end function
+
+function DKX_LAtan2(y as dynamic, x as dynamic) as dynamic
+    pi = 3.14159265358979
+    if x > 0 then return Atn(y / x)
+    if x < 0
+        if y >= 0 then return Atn(y / x) + pi
+        return Atn(y / x) - pi
+    end if
+    if y > 0 then return pi / 2.0
+    if y < 0 then return -pi / 2.0
+    return 0.0
+end function
+
+' A = R(phi) * diag(sx,sy) * R(-theta). Two native SceneGraph Groups
+' represent the full 2D affine matrix, including shear from parent transforms.
+sub DKX_LSetAffine(outer as object, inner as object, matrix as object)
+    a = matrix[0]
+    b = matrix[1]
+    c = matrix[2]
+    d = matrix[3]
+    theta = 0.5 * DKX_LAtan2(2 * (a * c + b * d), a * a + b * b - c * c - d * d)
+    x = a * Cos(theta) + c * Sin(theta)
+    y = b * Cos(theta) + d * Sin(theta)
+    sx = Sqr(x * x + y * y)
+    sy = 0.0
+    if sx > 0.000001 then sy = (a * d - b * c) / sx
+    outer.translation = [matrix[4], matrix[5]]
+    outer.scaleRotateCenter = [0, 0]
+    outer.rotation = -DKX_LAtan2(y, x)
+    outer.scale = [sx, sy]
+    inner.scaleRotateCenter = [0, 0]
+    inner.rotation = theta
+end sub
+
+function DKX_LImageUri(r as object, state as object, asset as object) as string
+    id = DKL_StrField(asset, "id")
+    if state.assetUris.DoesExist(id) then return state.assetUris[id]
+    path = DKL_StrField(asset, "p")
+    if Left(LCase(path), 5) = "data:"
+        if Len(path) > 4 * 1024 * 1024
+            state.error = "Embedded image asset exceeds 4 MiB budget"
+            return ""
+        end if
+        header = LCase(path.Split(",")[0])
+        if Instr(1, header, "image/png") = 0 and Instr(1, header, "image/jpeg") = 0 and Instr(1, header, "image/webp") = 0
+            state.error = "Unsupported embedded image asset format"
+            return ""
+        end if
+        uri = DKV_PreviewUri(r, path, state.uid + "_lottie_asset_" + state.assetUris.Count().ToStr())
+        if uri <> "" then state.generatedUris.Push(uri)
+    else
+        prefix = DKL_StrField(asset, "u")
+        if Left(LCase(path), 7) = "http://" or Left(LCase(path), 8) = "https://" or Left(LCase(path), 5) = "pkg:/"
+            uri = path
+        else
+            uri = DKX_LResolveUrl(state.sourceUrl, prefix + path)
+        end if
+    end if
+    if uri = "" and r.options.loadImages then state.error = "Cannot resolve image asset URI"
+    state.assetUris[id] = uri
+    return uri
+end function
+
+sub DKX_LDrawImage(r as object, state as object, asset as object, matrix as object, opacity as dynamic, key as string)
+    image = state.imageNodes[key]
+    if image = invalid
+        uri = DKX_LImageUri(r, state, asset)
+        image = { outer: DKV_NewNode("Group"), inner: DKV_NewNode("Group"), poster: DKV_NewNode("Poster"), uri: uri }
+        image.outer.appendChild(image.inner)
+        image.inner.appendChild(image.poster)
+        image.poster.width = asset.w
+        image.poster.height = asset.h
+        image.poster.loadDisplayMode = "scaleToFill"
+        if r.options.loadImages and uri <> ""
+            image.poster.observeField("loadStatus", "DKX_OnLottiePosterStatus")
+            image.poster.uri = uri
+        end if
+        state.imageNodes[key] = image
+    end if
+    DKX_LSetAffine(image.outer, image.inner, matrix)
+    image.outer.opacity = DKL_Clamp(opacity, 0, 1)
+    if image.outer.getParent() <> invalid then image.outer.getParent().removeChild(image.outer)
+    state.layer.appendChild(image.outer)
+end sub
+
+sub DKX_OnLottiePosterStatus(event as object)
+    if m.dkv = invalid or event.getData() <> "failed" then return
+    poster = event.getRoSGNode()
+    for each path in m.dkv.nodes
+        rec = m.dkv.nodes[path]
+        if rec.dkxLottie <> invalid
+            for each key in rec.dkxLottie.imageNodes
+                image = rec.dkxLottie.imageNodes[key]
+                if image.poster.isSameNode(poster)
+                    DKX_Unsupported(m.dkv, rec.path, "lottie", "Image asset failed to load: " + image.uri)
+                    DKX_LDetach(rec)
+                    return
+                end if
+            end for
+        end if
+    end for
+end sub
+
+sub DKX_LDrawLayers(r as object, state as object, layers as object, frame as dynamic, viewport as object, depth as integer, prefix as string)
+    if depth > 8 or state.error <> invalid then return
+    for i = layers.Count() - 1 to 0 step -1
+        layer = layers[i]
+        if not DKL_BoolField(layer, "hd", false) and frame >= DKX_LNumber(DKL_Get(layer, "ip"), state.data.ip) and frame < DKX_LNumber(DKL_Get(layer, "op"), state.data.op)
+            transform = DKX_LLayerTransform(layers, layer, frame)
+            matrix = DKX_LMultiply(viewport, transform.matrix)
+            compositionLayer = state.layer
+            key = prefix + "/" + i.ToStr()
+            kind = DKX_LNumber(DKL_Get(layer, "ty"), -1)
+            if kind = 2
+                DKX_LDrawImage(r, state, DKX_LAsset(state.data, DKL_StrField(layer, "refId")), matrix, transform.opacity, key)
+            else if kind = 0
+                asset = DKX_LAsset(state.data, DKL_StrField(layer, "refId"))
+                outer = DKV_NewNode("Group", { opacity: DKL_Clamp(transform.opacity, 0, 1) })
+                inner = DKV_NewNode("Group")
+                outer.appendChild(inner)
+                DKX_LSetAffine(outer, inner, matrix)
+                compositionLayer.appendChild(outer)
+                width = state.width
+                height = state.height
+                state.width = DKX_LNumber(DKL_Get(layer, "w"), DKX_LNumber(DKL_Get(asset, "w"), state.data.w))
+                state.height = DKX_LNumber(DKL_Get(layer, "h"), DKX_LNumber(DKL_Get(asset, "h"), state.data.h))
+                inner.clippingRect = [0, 0, state.width, state.height]
+                state.layer = inner
+                DKX_LDrawLayers(r, state, asset.layers, transform.frame, DKX_LIdentity(), depth + 1, key)
+                state.width = width
+                state.height = height
+            else
+                if transform.opacity < 1
+                    group = DKV_NewNode("Group", { opacity: DKL_Clamp(transform.opacity, 0, 1) })
+                    compositionLayer.appendChild(group)
+                    state.layer = group
+                end if
+                if kind = 4
+                    DKX_LDrawShapes(state, DKL_Arr(DKL_Get(layer, "shapes")), transform.frame, matrix, 1)
+                else if kind = 1
+                    w = DKX_LNumber(DKL_Get(layer, "sw"))
+                    h = DKX_LNumber(DKL_Get(layer, "sh"))
+                    color = DKL_ParseColor(DKL_Get(layer, "sc", "#000000"))
+                    if color <> invalid
+                        packed = DKL_PackColor(color.r, color.g, color.b, color.a)
+                        DKX_LFill(state, DKX_LMapContours([[[0, 0], [w, 0], [w, h], [0, h]]], matrix), packed, false)
+                    end if
+                end if
+            end if
+            state.layer = compositionLayer
+        end if
+        if state.error <> invalid then exit for
+    end for
+end sub

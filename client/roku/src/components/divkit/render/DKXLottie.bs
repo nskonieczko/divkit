@@ -25,22 +25,38 @@ function DKX_LDecodeChecked(data as dynamic) as object
     end for
     if not DKL_IsNumber(DKL_Get(data, "ip")) or DKX_LNumber(DKL_Get(data, "op")) <= DKX_LNumber(DKL_Get(data, "ip")) then result.errors.Push("Invalid composition frame interval")
     if not DKL_IsArray(DKL_Get(data, "layers")) then result.errors.Push("Missing composition layers")
-    if DKL_Arr(DKL_Get(data, "assets")).Count() > 0 then result.errors.Push("Precomposition/image assets require a full Lottie runtime")
+    assets = DKL_Arr(DKL_Get(data, "assets"))
+    if assets.Count() > 128 then result.errors.Push("Composition exceeds 128-asset budget")
+    ids = DKV_Dict()
+    for each asset in assets
+        id = DKL_StrField(asset, "id")
+        if id = "" or ids.DoesExist(id) then result.errors.Push("Asset IDs must be present and unique")
+        ids[id] = true
+        if not DKL_IsArray(DKL_Get(asset, "layers"))
+            if DKX_LNumber(DKL_Get(asset, "w")) <= 0 or DKX_LNumber(DKL_Get(asset, "h")) <= 0 or DKL_StrField(asset, "p") = "" then result.errors.Push("Image assets need positive dimensions and an image path")
+        end if
+    end for
     if DKL_Get(data, "chars") <> invalid or DKL_Get(data, "fonts") <> invalid then result.errors.Push("Text/font assets are unsupported")
     DKX_LValidateExpressions(data, result.errors)
     layers = DKL_Arr(DKL_Get(data, "layers"))
-    if layers.Count() > 64 then result.errors.Push("Composition exceeds 64-layer budget")
+    DKX_LValidateLayers(layers, result.errors)
+    DKX_LValidateAssets(data, layers, result.errors, [], { layers: 0 })
+    return result
+end function
+
+sub DKX_LValidateLayers(layers as object, errors as object)
+    if layers.Count() > 64 then errors.Push("Composition exceeds 64-layer budget")
     for each layer in layers
         kind = DKX_LNumber(DKL_Get(layer, "ty"), -1)
-        if kind <> 1 and kind <> 3 and kind <> 4 then result.errors.Push("Unsupported layer type " + kind.ToStr())
-        DKX_LValidateCommon(layer, result.errors)
-        if DKL_Arr(DKL_Get(layer, "masksProperties")).Count() > 0 then result.errors.Push("Layer masks are unsupported")
-        if DKX_LNumber(DKL_Get(layer, "tt")) <> 0 or DKX_LNumber(DKL_Get(layer, "td")) <> 0 then result.errors.Push("Track mattes are unsupported")
-        if DKL_Get(layer, "tm") <> invalid then result.errors.Push("Time remapping is unsupported")
-        if DKX_LNumber(DKL_Get(layer, "ao")) <> 0 then result.errors.Push("Auto orientation is unsupported")
-        if DKX_LNumber(DKL_Get(layer, "sr"), 1) <= 0 then result.errors.Push("Nonpositive time stretch is unsupported")
-        DKX_LValidateTransform(DKL_Get(layer, "ks", {}), result.errors)
-        DKX_LValidateShapes(DKL_Arr(DKL_Get(layer, "shapes")), result.errors, 0)
+        if kind <> 0 and kind <> 1 and kind <> 2 and kind <> 3 and kind <> 4 then errors.Push("Unsupported layer type " + kind.ToStr())
+        DKX_LValidateCommon(layer, errors)
+        if DKL_Arr(DKL_Get(layer, "masksProperties")).Count() > 0 then errors.Push("Layer masks are unsupported")
+        if DKX_LNumber(DKL_Get(layer, "tt")) <> 0 or DKX_LNumber(DKL_Get(layer, "td")) <> 0 then errors.Push("Track mattes are unsupported")
+        if DKL_Get(layer, "tm") <> invalid then errors.Push("Time remapping is unsupported")
+        if DKX_LNumber(DKL_Get(layer, "ao")) <> 0 then errors.Push("Auto orientation is unsupported")
+        if DKX_LNumber(DKL_Get(layer, "sr"), 1) <= 0 then errors.Push("Nonpositive time stretch is unsupported")
+        DKX_LValidateTransform(DKL_Get(layer, "ks", {}), errors)
+        DKX_LValidateShapes(DKL_Arr(DKL_Get(layer, "shapes")), errors, 0)
         if DKL_Get(layer, "parent") <> invalid
             visited = []
             current = layer
@@ -51,7 +67,7 @@ function DKX_LDecodeChecked(data as dynamic) as object
                     if prior = parentId then repeated = true
                 end for
                 if repeated
-                    result.errors.Push("Cyclic layer parenting")
+                    errors.Push("Cyclic layer parenting")
                     exit while
                 end if
                 visited.Push(parentId)
@@ -60,14 +76,13 @@ function DKX_LDecodeChecked(data as dynamic) as object
                     if DKL_Get(candidate, "ind") = parentId then current = candidate
                 end for
                 if current = invalid
-                    result.errors.Push("Missing parent layer")
+                    errors.Push("Missing parent layer")
                     exit while
                 end if
             end while
         end if
     end for
-    return result
-end function
+end sub
 
 sub DKX_LValidateExpressions(value as dynamic, errors as object)
     if DKL_IsArray(value)
@@ -137,11 +152,11 @@ sub DKX_LValidateShapes(shapes as object, errors as object, depth as integer)
                             end if
                         end if
                     end for
-                    if nested and painted then errors.Push("Styles spanning nested shape groups are unsupported")
                 end for
             end if
         end if
     end for
+    if nested and painted then errors.Push("Styles spanning nested shape groups are unsupported")
 end sub
 
 function DKX_LValidPath(path as dynamic) as boolean
@@ -635,34 +650,7 @@ sub DKX_LDrawChecked(r as object, rec as object)
     state.height = rec.h
     state.layer.clippingRect = [0, 0, rec.w, rec.h]
     viewport = DKX_LViewport(r, rec, state.data)
-    layers = state.data.layers
-    for i = layers.Count() - 1 to 0 step -1
-        layer = layers[i]
-        if not DKL_BoolField(layer, "hd", false) and state.frame >= DKX_LNumber(DKL_Get(layer, "ip"), state.data.ip) and state.frame < DKX_LNumber(DKL_Get(layer, "op"), state.data.op)
-            transform = DKX_LLayerTransform(layers, layer, state.frame)
-            matrix = DKX_LMultiply(viewport, transform.matrix)
-            compositionLayer = state.layer
-            if transform.opacity < 1
-                group = DKV_NewNode("Group", { opacity: DKL_Clamp(transform.opacity, 0, 1) })
-                compositionLayer.appendChild(group)
-                state.layer = group
-            end if
-            kind = DKX_LNumber(DKL_Get(layer, "ty"), -1)
-            if kind = 4
-                DKX_LDrawShapes(state, DKL_Arr(DKL_Get(layer, "shapes")), transform.frame, matrix, 1)
-            else if kind = 1
-                w = DKX_LNumber(DKL_Get(layer, "sw"))
-                h = DKX_LNumber(DKL_Get(layer, "sh"))
-                color = DKL_ParseColor(DKL_Get(layer, "sc", "#000000"))
-                if color <> invalid
-                    packed = DKL_PackColor(color.r, color.g, color.b, color.a)
-                    DKX_LFill(state, DKX_LMapContours([[[0, 0], [w, 0], [w, h], [0, h]]], matrix), packed, false)
-                end if
-                state.layer = compositionLayer
-            end if
-            if state.error <> invalid then exit for
-        end if
-    end for
+    DKX_LDrawLayers(r, state, state.data.layers, state.frame, viewport, 0, "")
     if state.error <> invalid
         DKX_Unsupported(r, rec.path, "lottie", state.error)
         DKX_LDetach(rec)
@@ -670,9 +658,13 @@ sub DKX_LDrawChecked(r as object, rec as object)
 end sub
 
 sub DKX_LDetach(rec as object)
+    rec.dkxLottieRequestUrl = invalid
     if rec.dkxLottie = invalid then return
     layer = rec.dkxLottie.rootLayer
     if layer.getParent() <> invalid then layer.getParent().removeChild(layer)
+    for each uri in rec.dkxLottie.generatedUris
+        DeleteFile(uri)
+    end for
     if rec.content <> invalid then rec.content.visible = true
     rec.dkxLottie = invalid
 end sub
@@ -685,18 +677,28 @@ sub DKX_LSync(r as object, rec as object, extension as object)
     if signature <> rec.dkxLottieSource
         DKX_LDetach(rec)
         rec.dkxLottieSource = signature
-        if data = invalid and Left(url, 5) = "pkg:/" then data = ParseJson(ReadAsciiFile(url))
+        if data = invalid and url <> ""
+            rec.dkxLottieRequestUrl = url
+            cached = DKX_LJson(r, url, rec.path)
+            if cached.status = "loading" then return
+            if cached.status = "error"
+                DKX_Unsupported(r, rec.path, "lottie", cached.error)
+                return
+            end if
+            data = cached.data
+        end if
         decoded = DKX_LDecode(data)
-        if data = invalid and url <> "" then decoded.errors = ["lottie_url requires packaged JSON or a host data loader; no synchronous network fetch on render thread"]
         if decoded.errors.Count() > 0
             for each reason in decoded.errors
                 DKX_Unsupported(r, rec.path, "lottie", reason)
             end for
             return
         end if
+        r.dkxLottieSerial = DKX_LNumber(r.dkxLottieSerial) + 1
         rec.dkxLottie = {
             data: data, layer: DKV_NewNode("Group"), frame: data.ip, elapsed: 0.0
             action: "", finished: false, isPlaying: DKL_BoolField(params, "is_playing", true), params: params
+            sourceUrl: url, uid: rec.uid + "_" + r.dkxLottieSerial.ToStr(), assetUris: DKV_Dict(), imageNodes: DKV_Dict(), generatedUris: []
         }
         rec.dkxLottie.rootLayer = rec.dkxLottie.layer
         rec.group.insertChild(rec.dkxLottie.layer, DKL_Min(2, rec.group.getChildCount()))
