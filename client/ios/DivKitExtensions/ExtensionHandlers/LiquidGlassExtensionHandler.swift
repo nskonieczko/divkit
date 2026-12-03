@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import DivKit
 import Foundation
 import LayoutKit
@@ -33,7 +33,7 @@ public final class LiquidGlassExtensionHandler: DivExtensionHandler {
     div: DivBase,
     context: DivBlockModelingContext
   ) -> Block {
-    guard #available(iOS 26, *) else {
+    guard #available(iOS 26, tvOS 26, *) else {
       return block
     }
     let extensionParams = getExtensionParams(div)
@@ -69,7 +69,7 @@ public final class LiquidGlassExtensionHandler: DivExtensionHandler {
   }
 }
 
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 private func makeUIStyleUpdater(
   variableName: String?,
   context: DivBlockModelingContext
@@ -84,7 +84,7 @@ private func makeUIStyleUpdater(
   }
 }
 
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 struct LiquidGlassExtensionParams {
   let effectStyle: LiquidGlassBlock.EffectStyle
   let isInteractive: Bool?

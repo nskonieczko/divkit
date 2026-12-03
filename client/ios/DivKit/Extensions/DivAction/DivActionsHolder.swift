@@ -11,6 +11,7 @@ protocol DivActionsHolder {
   var pressEndActions: [DivAction]? { get }
   var hoverStartActions: [DivAction]? { get }
   var hoverEndActions: [DivAction]? { get }
+  var focus: DivFocus? { get }
 
   func resolveCaptureFocusOnAction(_ resolver: ExpressionResolver) -> Bool
 }
@@ -49,10 +50,19 @@ extension Block {
     let pressEndActions = actionsHolder.pressEndActions?.nonEmptyUIActions(context: context)
     let hoverStartActions = actionsHolder.hoverStartActions?.nonEmptyUIActions(context: context)
     let hoverEndActions = actionsHolder.hoverEndActions?.nonEmptyUIActions(context: context)
+    #if os(tvOS)
+    // On tvOS `focus.on_focus` / `focus.on_blur` are driven by the focus engine.
+    let focusActions = actionsHolder.focus?.onFocus?.nonEmptyUIActions(context: context)
+    let blurActions = actionsHolder.focus?.onBlur?.nonEmptyUIActions(context: context)
+    #else
+    let focusActions: NonEmptyArray<UserInterfaceAction>? = nil
+    let blurActions: NonEmptyArray<UserInterfaceAction>? = nil
+    #endif
 
     if actions == nil, doubletapActions == nil, longtapActions == nil,
        pressStartActions == nil, pressEndActions == nil,
-       hoverStartActions == nil, hoverEndActions == nil {
+       hoverStartActions == nil, hoverEndActions == nil,
+       focusActions == nil, blurActions == nil {
       return self
     }
 
@@ -68,7 +78,9 @@ extension Block {
       hoverStartActions: hoverStartActions,
       hoverEndActions: hoverEndActions,
       path: context.path,
-      captureFocusOnAction: actionsHolder.resolveCaptureFocusOnAction(context.expressionResolver)
+      captureFocusOnAction: actionsHolder.resolveCaptureFocusOnAction(context.expressionResolver),
+      focusActions: focusActions,
+      blurActions: blurActions
     )
   }
 }

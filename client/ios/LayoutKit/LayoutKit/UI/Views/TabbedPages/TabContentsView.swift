@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -108,10 +108,14 @@ final class TabContentsView: BlockView {
     )
     collectionView.dataSource = dataSource
     collectionView.backgroundColor = .clear
+    #if !os(tvOS)
     collectionView.scrollsToTop = false
+    #endif
     collectionView.showsHorizontalScrollIndicator = false
     collectionView.showsVerticalScrollIndicator = false
+    #if !os(tvOS)
     collectionView.isPagingEnabled = true
+    #endif
 
     collectionView.disableContentInsetAdjustmentBehavior()
 

@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -119,7 +119,9 @@ public final class GalleryView: BlockView {
     collectionView.alwaysBounceVertical = false
     collectionView.clipsToBounds = false
     collectionView.backgroundColor = .clear
+    #if !os(tvOS)
     collectionView.scrollsToTop = false
+    #endif
     collectionView.dataSource = dataSource
 
     collectionView.disableContentInsetAdjustmentBehavior()
@@ -129,6 +131,29 @@ public final class GalleryView: BlockView {
     (collectionView as UIScrollView).delegate = compoundScrollDelegate
     addSubview(collectionView)
   }
+
+  #if os(tvOS)
+  // UIKit scrolls the focused view into view, but cells outside the visible rect aren't loaded, so
+  // the focus engine can't move to them. Reveal part of the neighbouring items too.
+  public override func didUpdateFocus(
+    in context: UIFocusUpdateContext,
+    with coordinator: UIFocusAnimationCoordinator
+  ) {
+    super.didUpdateFocus(in: context, with: coordinator)
+    guard let focusedView = context.nextFocusedView,
+          focusedView.isDescendant(of: collectionView),
+          model != nil else { return }
+    let focusedRect = focusedView.convert(focusedView.bounds, to: collectionView)
+    let isHorizontal = model.direction.isHorizontal
+    let lookahead = isHorizontal ? focusedRect.width / 2 : focusedRect.height / 2
+    let targetRect = isHorizontal
+      ? focusedRect.insetBy(dx: -lookahead, dy: 0)
+      : focusedRect.insetBy(dx: 0, dy: -lookahead)
+    coordinator.addCoordinatedAnimations({ [weak self] in
+      self?.collectionView.scrollRectToVisible(targetRect, animated: false)
+    }, completion: nil)
+  }
+  #endif
 
   public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let superResult = super.hitTest(point, with: event)

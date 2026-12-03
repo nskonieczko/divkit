@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #elseif os(macOS)
 import AppKit
@@ -45,7 +45,7 @@ public struct DebugParams {
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 extension DebugParams {
   public static func showDebugInfo(_ view: ViewType) {
     let window = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.windows.first

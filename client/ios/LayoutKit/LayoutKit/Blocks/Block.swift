@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 public typealias BlockRenderingImpl = UIViewRenderable
 #else
 public protocol BlockRenderingImpl {}

@@ -3,7 +3,7 @@ import LayoutKit
 import Serialization
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #else
 import AppKit
@@ -221,7 +221,7 @@ public final class DivKitComponents {
       self?.onVariablesChanged(event: event)
     }.dispose(in: disposePool)
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     self.tooltipManager.setHandler { [weak self] in
       switch $0.payload {
       case let .divAction(params):
@@ -406,7 +406,7 @@ public final class DivKitComponents {
     updateAggregator.forceUpdate()
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
   @_spi(Internal)
   public func renderingDelegate(for cardId: DivCardID) -> RenderingDelegate {
     ErrorsReportingRenderingDelegate(
@@ -495,13 +495,13 @@ public final class DivKitComponents {
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 let defaultPlayerFactory: PlayerFactory? = DefaultPlayerFactory()
 #else
 let defaultPlayerFactory: PlayerFactory? = nil
 #endif
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 private final class ErrorsReportingRenderingDelegate: RenderingDelegate {
   private let wrappedRenderingDelegate: RenderingDelegate
   private let cardId: DivCardID

@@ -1,12 +1,12 @@
 import Darwin
 import DivKit
 import Foundation
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 @objc
 private class CGSVGDocument: NSObject {}
 

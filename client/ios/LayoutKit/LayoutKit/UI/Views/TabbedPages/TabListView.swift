@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -217,7 +217,11 @@ private struct AnimationInfo {
 }
 
 private func makeCollectionView(layout: UICollectionViewLayout) -> UICollectionView {
+  #if os(tvOS)
+  let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+  #else
   let collectionView = ExclusiveTouchCollectionView(frame: .zero, collectionViewLayout: layout)
+  #endif
   collectionView.register(TabListItemCell.self, forCellWithReuseIdentifier: TabListItemCell.reuseID)
   collectionView.register(
     TabTitleDelimiterReusableView.self,
@@ -226,7 +230,9 @@ private func makeCollectionView(layout: UICollectionViewLayout) -> UICollectionV
   )
   collectionView.showsHorizontalScrollIndicator = false
   collectionView.backgroundColor = .clear
+  #if !os(tvOS)
   collectionView.scrollsToTop = false
+  #endif
   collectionView.alwaysBounceHorizontal = true
   collectionView.contentInsetAdjustmentBehavior = .never
   return collectionView

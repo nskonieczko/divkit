@@ -1,24 +1,24 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 #endif
 
 extension UserInterfaceAction {
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
   public typealias ResponderType = UIResponder
   #else
   public typealias ResponderType = AnyObject
   #endif
 
   public func perform(sendingFrom sender: ResponderType) {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     AnalyticsTouchEvent(touchType: .click, path: path).sendFrom(sender)
     UIActionEvent(uiAction: self, originalSender: sender).sendFrom(sender)
     #endif
   }
 
   public func performLongPress(sendingFrom sender: ResponderType) {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     AnalyticsTouchEvent(touchType: .longPress, path: path).sendFrom(sender)
     UIActionEvent(uiAction: self, originalSender: sender).sendFrom(sender)
     #endif
@@ -27,7 +27,7 @@ extension UserInterfaceAction {
 
 extension [UserInterfaceAction] {
   public func perform(sendingFrom sender: UserInterfaceAction.ResponderType) {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     forEach {
       AnalyticsTouchEvent(touchType: .click, path: $0.path).sendFrom(sender)
     }
@@ -37,7 +37,7 @@ extension [UserInterfaceAction] {
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 extension [Variable<UserInterfaceAction?>] {
   func perform(sendingFrom sender: UIResponder) {
     var actionHandler: UIActionEvent.Handler?

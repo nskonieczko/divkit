@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -67,7 +67,9 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
 
   private let multiLineInput = PatchedUITextView()
   private let singleLineInput = PatchedUITextField()
+  #if !os(tvOS)
   private let selectionView = UIPickerView()
+  #endif
   private let hintView = UILabel()
   private weak var parentScrollView: ScrollView?
   private var tapGestureRecognizer: UITapGestureRecognizer?
@@ -112,7 +114,9 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
     rawTextValue = .zero
     super.init(frame: frame)
 
+    #if !os(tvOS)
     multiLineInput.isEditable = true
+    #endif
     multiLineInput.isSelectable = true
     multiLineInput.showsVerticalScrollIndicator = false
     multiLineInput.backgroundColor = .clear
@@ -132,8 +136,10 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
     hintView.isUserInteractionEnabled = false
     hintView.isHidden = true
 
+    #if !os(tvOS)
     selectionView.delegate = self
     selectionView.dataSource = self
+    #endif
 
     addSubview(multiLineInput)
     addSubview(singleLineInput)
@@ -204,8 +210,13 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
       setKeyboardType(type)
     case let .selection(items):
       selectionItems = items
+      #if os(tvOS)
+      // tvOS has no `UIPickerView`; selection inputs fall back to plain keyboard entry.
+      multiLineInput.inputView = nil
+      #else
       multiLineInput.tintColor = multiLineInput.backgroundColor
       multiLineInput.inputView = selectionView
+      #endif
       setKeyboardType(.default)
     }
   }
@@ -268,6 +279,10 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
   }
 
   func setMultiLineMode(_ multiLineMode: Bool) {
+    #if os(tvOS)
+    // `UITextView` is not editable on tvOS, so always use the single-line text field.
+    let multiLineMode = false
+    #endif
     multiLineInput.isHidden = !multiLineMode
     singleLineInput.isHidden = multiLineMode
   }
@@ -301,7 +316,9 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
 
   func setIsEnabled(_ isEnabled: Bool) {
     if singleLineInput.isHidden {
+      #if !os(tvOS)
       multiLineInput.isEditable = isEnabled
+      #endif
     } else {
       singleLineInput.isEnabled = isEnabled
     }
@@ -603,6 +620,7 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
   }
 
   private func startKeyboardTracking() {
+    #if !os(tvOS)
     let notificationCenter = NotificationCenter.default
     notificationCenter.addObserver(
       self,
@@ -610,12 +628,14 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
       name: UIResponder.keyboardWillShowNotification,
       object: nil
     )
+    #endif
   }
 
   private func stopAllTracking() {
     NotificationCenter.default.removeObserver(self)
   }
 
+  #if !os(tvOS)
   @objc private func keyboardWillShow(notification: Notification) {
     if let keyboardFrame = notification
       .userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue {
@@ -626,6 +646,7 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
       tryScrollToSingleLine(keyboardHeight)
     }
   }
+  #endif
 
   private func tryScrollToMultiLine(_ keyboardHeight: CGFloat) {
     guard !scrollingWasDone, multiLineInput.isFirstResponder,
@@ -680,11 +701,13 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
 
 extension TextInputBlockView {
   func inputViewDidBeginEditing(_ view: UIView) {
+    #if !os(tvOS)
     if let pickerView = multiLineInput.inputView as? UIPickerView {
       let index = selectionItems?.firstIndex { $0.value == textValue.value } ?? 0
       pickerView.selectRow(index, inComponent: 0, animated: false)
       textValue.value = selectionItems?[index].value ?? ""
     }
+    #endif
 
     startListeningTap()
     if selectAllOnFocus {
@@ -958,6 +981,7 @@ extension UIView {
   }
 }
 
+#if !os(tvOS)
 extension TextInputBlockView: UIPickerViewDataSource {
   func numberOfComponents(in _: UIPickerView) -> Int {
     1
@@ -980,6 +1004,7 @@ extension TextInputBlockView: UIPickerViewDelegate {
     selectionItems?[row].text
   }
 }
+#endif
 
 extension TextInputBlock.InputType.KeyboardType {
   fileprivate var uiType: UIKeyboardType {
@@ -1084,6 +1109,7 @@ private class PatchedUITextField: UITextField {
     return rect.inset(by: paddings)
   }
 
+  #if !os(tvOS)
   override func paste(_ sender: Any?) {
     guard let string = UIPasteboard.general.string else {
       return
@@ -1101,6 +1127,7 @@ private class PatchedUITextField: UITextField {
       super.paste(sender)
     }
   }
+  #endif
 
   #if DEBUG
   override func caretRect(for position: UITextPosition) -> CGRect {
@@ -1117,6 +1144,7 @@ private class PatchedUITextView: UITextView {
     super.cut(sender)
   }
 
+  #if !os(tvOS)
   override func paste(_ sender: Any?) {
     guard let string = UIPasteboard.general.string else {
       return
@@ -1131,6 +1159,7 @@ private class PatchedUITextView: UITextView {
       super.paste(sender)
     }
   }
+  #endif
 
   #if DEBUG
   override func caretRect(for position: UITextPosition) -> CGRect {

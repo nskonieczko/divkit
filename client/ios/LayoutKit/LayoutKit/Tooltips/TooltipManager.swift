@@ -1,7 +1,7 @@
 import CoreGraphics
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -53,7 +53,7 @@ extension TooltipActionPerformer {
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 /// The `TooltipManager` protocol is a dependency responsible for processing and displaying tooltips
 /// in the application.
 ///
@@ -345,7 +345,9 @@ public class DefaultTooltipManager: TooltipManager {
   private let closeHandlerBox = CloseHandlerBox()
   private var existingAnchorViews = WeakCollection<TooltipAnchorView>()
   private var stateStore = TooltipStates()
+  #if !os(tvOS)
   private var previousOrientation = UIDevice.current.orientation
+  #endif
 
   private let lock = AllocatedUnfairLock()
   private let presenter: TooltipPresenter
@@ -372,20 +374,24 @@ public class DefaultTooltipManager: TooltipManager {
     self.handleAction = handleAction
     self.shownTooltips = shownTooltips
 
+    #if !os(tvOS)
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(orientationDidChange),
       name: UIDevice.orientationDidChangeNotification,
       object: nil
     )
+    #endif
   }
 
   deinit {
+    #if !os(tvOS)
     NotificationCenter.default.removeObserver(
       self,
       name: UIDevice.orientationDidChangeNotification,
       object: nil
     )
+    #endif
     let stateStore = stateStore
     onMainThread {
       stateStore.reset()
@@ -449,6 +455,7 @@ public class DefaultTooltipManager: TooltipManager {
     await presenter.currentTooltipView()
   }
 
+  #if !os(tvOS)
   @objc func orientationDidChange(_: Notification) {
     let orientation = UIDevice.current.orientation
     guard orientation != previousOrientation, !orientation.isFlat else { return }
@@ -457,6 +464,7 @@ public class DefaultTooltipManager: TooltipManager {
     }
     previousOrientation = orientation
   }
+  #endif
 
   private func findAnchorView(for info: TooltipInfo) -> TooltipAnchorView? {
     let matchingViews = existingAnchorViews.reduce(into: [TooltipAnchorView]()) { views, view in

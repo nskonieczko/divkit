@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CoreGraphics
 import Foundation
 import UIKit
@@ -137,11 +137,15 @@ private final class SwipeContainerView: UIScrollView, UIScrollViewDelegate {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    #if !os(tvOS)
     isPagingEnabled = true
+    #endif
     showsHorizontalScrollIndicator = false
     delegate = self
     disableContentInsetAdjustmentBehavior()
+    #if !os(tvOS)
     scrollsToTop = false
+    #endif
   }
 
   @available(*, unavailable)

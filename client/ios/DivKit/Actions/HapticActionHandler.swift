@@ -1,11 +1,12 @@
 import Foundation
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
 final class HapticActionHandler {
   func handle(_ action: DivActionHaptic, context: DivActionHandlingContext) {
+    // tvOS has no haptic feedback generators, so the action is a no-op there.
     #if os(iOS)
     switch action.resolveFeedback(context.expressionResolver) {
     case .light:

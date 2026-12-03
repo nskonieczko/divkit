@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -97,9 +97,11 @@ final class WindowTooltipPresenter: TooltipPresenter {
 }
 
 private final class ProxyViewController: UIViewController {
+  #if !os(tvOS)
   override var preferredStatusBarStyle: UIStatusBarStyle {
     viewController.preferredStatusBarStyle
   }
+  #endif
 
   private let viewController: UIViewController
 

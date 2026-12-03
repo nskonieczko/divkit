@@ -89,7 +89,7 @@ private func makeFont(
   }
   font = font.withVariationSettings(axisTagToValue: variationSettings)
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
   if let featureSettings = params.featureSettings {
     return font.withFontFeatureSettings(featureSettings)
   }

@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import Foundation
 import UIKit
 import VGSL
@@ -50,14 +50,16 @@ private final class SwitchBlockView: BlockView, VisibleBoundsTrackingLeaf {
     }
   }
 
-  private var aSwitch: UISwitch
+  private var aSwitch: SystemSwitch
 
   var effectiveBackgroundColor: UIColor? { backgroundColor }
 
   init() {
-    aSwitch = UISwitch()
+    aSwitch = SystemSwitch()
     aSwitch.tintColor = UIColor(white: 0, alpha: 0.1)
+    #if !os(tvOS)
     aSwitch.isExclusiveTouch = true
+    #endif
 
     super.init(frame: aSwitch.frame)
 
@@ -88,4 +90,80 @@ private final class SwitchBlockView: BlockView, VisibleBoundsTrackingLeaf {
     model.on.value = aSwitch.isOn
   }
 }
+
+#if os(tvOS)
+private typealias SystemSwitch = TVSwitch
+
+/// `UISwitch` is unavailable on tvOS. This is a minimal drawn replacement that
+/// keeps the same metrics, can be focused and toggles on Select.
+private final class TVSwitch: UIControl {
+  var isOn = false {
+    didSet { setNeedsLayout() }
+  }
+
+  var onTintColor: UIColor? {
+    didSet { setNeedsLayout() }
+  }
+
+  override var isEnabled: Bool {
+    didSet { alpha = isEnabled ? 1 : 0.5 }
+  }
+
+  override var canBecomeFocused: Bool { isEnabled }
+
+  private let thumb = UIView()
+  private let thumbInset: CGFloat = 2
+
+  init() {
+    super.init(frame: CGRect(origin: .zero, size: CGSize(width: 51, height: 31)))
+    layer.cornerRadius = bounds.height / 2
+    thumb.backgroundColor = .white
+    thumb.isUserInteractionEnabled = false
+    addSubview(thumb)
+    addGestureRecognizer(modified(UITapGestureRecognizer(
+      target: self,
+      action: #selector(toggle)
+    )) {
+      $0.allowedPressTypes = [NSNumber(value: UIPress.PressType.select.rawValue)]
+    })
+  }
+
+  @available(*, unavailable)
+  required init?(coder _: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    backgroundColor = isOn ? (onTintColor ?? .systemGreen) : (tintColor ?? .lightGray)
+    let side = bounds.height - thumbInset * 2
+    thumb.frame = CGRect(
+      x: isOn ? bounds.width - side - thumbInset : thumbInset,
+      y: thumbInset,
+      width: side,
+      height: side
+    )
+    thumb.layer.cornerRadius = side / 2
+  }
+
+  override func didUpdateFocus(
+    in context: UIFocusUpdateContext,
+    with coordinator: UIFocusAnimationCoordinator
+  ) {
+    super.didUpdateFocus(in: context, with: coordinator)
+    let isFocused = context.nextFocusedView === self
+    coordinator.addCoordinatedAnimations { [weak self] in
+      self?.transform = isFocused ? CGAffineTransform(scaleX: 1.08, y: 1.08) : .identity
+    }
+  }
+
+  @objc private func toggle() {
+    guard isEnabled else { return }
+    isOn.toggle()
+    sendActions(for: .valueChanged)
+  }
+}
+#else
+private typealias SystemSwitch = UISwitch
+#endif
 #endif

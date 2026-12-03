@@ -36,7 +36,9 @@ extension Block {
     path: UIElementPath?,
     isEmpty: Bool?,
     isFocused: Bool?,
-    captureFocusOnAction: Bool?
+    captureFocusOnAction: Bool?,
+    focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
   ) -> Block {
     let hasAlpha = alpha != nil && alpha?.isApproximatelyEqualTo(1) != true
     let anythingToApplyExceptBoundary =
@@ -57,6 +59,8 @@ extension Block {
         || isEmpty != nil
         || isFocused != nil
         || captureFocusOnAction != nil
+        || focusActions != nil
+        || blurActions != nil
 
     let decoratingSelf = self as? DecoratingBlock
     let selfBackgroundColor = decoratingSelf?.backgroundColor
@@ -94,7 +98,9 @@ extension Block {
         reuseId: reuseId,
         path: path,
         isFocused: isFocused,
-        captureFocusOnAction: captureFocusOnAction ?? block.captureFocusOnAction
+        captureFocusOnAction: captureFocusOnAction ?? block.captureFocusOnAction,
+        focusActions: focusActions ?? block.focusActions,
+        blurActions: blurActions ?? block.blurActions
       )
     }
 
@@ -130,7 +136,9 @@ extension Block {
       reuseId: reuseId,
       path: path,
       isFocused: isFocused ?? false,
-      captureFocusOnAction: captureFocusOnAction ?? DecoratingBlock.defaultCaptureFocusOnAction
+      captureFocusOnAction: captureFocusOnAction ?? DecoratingBlock.defaultCaptureFocusOnAction,
+      focusActions: focusActions,
+      blurActions: blurActions
     )
   }
 
@@ -168,7 +176,9 @@ extension Block {
     path: UIElementPath? = nil,
     isEmpty: Bool? = nil,
     isFocused: Bool? = nil,
-    captureFocusOnAction: Bool? = nil
+    captureFocusOnAction: Bool? = nil,
+    focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
   ) -> Block {
     let decoratedBlock = applyDecoratingBlockProperties(
       boundary: boundary,
@@ -195,7 +205,9 @@ extension Block {
       path: path,
       isEmpty: isEmpty,
       isFocused: isFocused,
-      captureFocusOnAction: captureFocusOnAction
+      captureFocusOnAction: captureFocusOnAction,
+      focusActions: focusActions,
+      blurActions: blurActions
     )
     return decoratedBlock.shaded(with: shadow)
   }

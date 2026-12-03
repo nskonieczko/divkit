@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 public typealias TooltipViewFactory = () async -> VisibleBoundsTrackingView
 #else
 public typealias TooltipViewFactory = () async -> ViewType?

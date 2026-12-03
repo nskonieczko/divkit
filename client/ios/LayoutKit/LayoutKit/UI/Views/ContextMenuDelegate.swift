@@ -1,7 +1,8 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
+@available(tvOS 17.0, *)
 final class ContextMenuDelegate: NSObject, UIContextMenuInteractionDelegate {
   private let contextMenu: ContextMenu
   private weak var view: UIView?
@@ -26,6 +27,7 @@ final class ContextMenuDelegate: NSObject, UIContextMenuInteractionDelegate {
     }
   }
 
+  #if !os(tvOS)
   func contextMenuInteraction(
     _: UIContextMenuInteraction,
     previewForHighlightingMenuWithConfiguration _: UIContextMenuConfiguration
@@ -45,6 +47,7 @@ final class ContextMenuDelegate: NSObject, UIContextMenuInteractionDelegate {
     )
     return UITargetedPreview(view: UIView(), parameters: previewParameters, target: previewTarget)
   }
+  #endif
 
   private func makeVC() -> UIViewController? {
     let viewController = UIViewController(nibName: nil, bundle: nil)

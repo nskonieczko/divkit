@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CoreGraphics
 import Foundation
 import UIKit
@@ -58,7 +58,9 @@ extension DecoratingBlock {
       reuseId: reuseId,
       path: path,
       isFocused: isFocused,
-      captureFocusOnAction: captureFocusOnAction
+      captureFocusOnAction: captureFocusOnAction,
+      focusActions: focusActions,
+      blurActions: blurActions
     )
     view.configure(
       model: model,
@@ -141,6 +143,8 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       let path: UIElementPath?
       let isFocused: Bool?
       let captureFocusOnAction: Bool
+      let focusActions: NonEmptyArray<UserInterfaceAction>?
+      let blurActions: NonEmptyArray<UserInterfaceAction>?
 
       init(
         child: UIViewRenderable & AnyObject,
@@ -168,7 +172,9 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
         reuseId: String?,
         path: UIElementPath?,
         isFocused: Bool?,
-        captureFocusOnAction: Bool
+        captureFocusOnAction: Bool,
+        focusActions: NonEmptyArray<UserInterfaceAction>?,
+        blurActions: NonEmptyArray<UserInterfaceAction>?
       ) {
         self.child = child
         self.backgroundColor = backgroundColor
@@ -196,6 +202,8 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
         self.path = path
         self.isFocused = isFocused
         self.captureFocusOnAction = captureFocusOnAction
+        self.focusActions = focusActions
+        self.blurActions = blurActions
       }
     }
 
@@ -227,6 +235,8 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     var path: UIElementPath? { box.path }
     var isFocused: Bool? { box.isFocused }
     var captureFocusOnAction: Bool { box.captureFocusOnAction }
+    var focusActions: NonEmptyArray<UserInterfaceAction>? { box.focusActions }
+    var blurActions: NonEmptyArray<UserInterfaceAction>? { box.blurActions }
 
     var hasResponsiveUI: Bool {
       actions.hasPayload || longTapActions.hasPayload || doubleTapActions.hasPayload
@@ -286,7 +296,9 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       reuseId: String?,
       path: UIElementPath?,
       isFocused: Bool?,
-      captureFocusOnAction: Bool
+      captureFocusOnAction: Bool,
+      focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
+      blurActions: NonEmptyArray<UserInterfaceAction>? = nil
     ) {
       self.box = Box(
         child: child,
@@ -314,7 +326,9 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
         reuseId: reuseId,
         path: path,
         isFocused: isFocused,
-        captureFocusOnAction: captureFocusOnAction
+        captureFocusOnAction: captureFocusOnAction,
+        focusActions: focusActions,
+        blurActions: blurActions
       )
     }
   }
@@ -385,12 +399,25 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     }
   }
 
+  #if !os(tvOS)
   private var hoverRecognizer: UIHoverGestureRecognizer? {
     didSet {
       oldValue.flatMap(removeGestureRecognizer(_:))
       hoverRecognizer.flatMap(addGestureRecognizer(_:))
     }
   }
+  #endif
+
+  #if os(tvOS)
+  private var isSelectPressActive = false
+  private var didLongPressDuringSelect = false
+  private var focusShadowView: UIView? {
+    didSet {
+      guard oldValue !== focusShadowView else { return }
+      oldValue?.removeFromSuperview()
+    }
+  }
+  #endif
 
   private var borderLayerConfig: BorderLayerConfig?
 
@@ -451,7 +478,9 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
 
   init() {
     super.init(frame: .zero)
+    #if !os(tvOS)
     isExclusiveTouch = true
+    #endif
   }
 
   @available(*, unavailable)
@@ -512,6 +541,9 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     }
 
     blurView?.frame = bounds
+    #if os(tvOS)
+    updateFocusShadowGeometry()
+    #endif
 
     checkTouchableArea()
 
@@ -528,6 +560,12 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
   }
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    #if os(tvOS)
+    if touches.isIndirectOnly {
+      next?.touchesBegan(touches, with: event)
+      return
+    }
+    #endif
     isForwardingTouches = !handlesTouches
     guard !isForwardingTouches else {
       next?.touchesBegan(touches, with: event)
@@ -539,6 +577,12 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    #if os(tvOS)
+    if touches.isIndirectOnly {
+      next?.touchesMoved(touches, with: event)
+      return
+    }
+    #endif
     guard !isForwardingTouches else {
       next?.touchesMoved(touches, with: event)
       return
@@ -547,6 +591,12 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    #if os(tvOS)
+    if touches.isIndirectOnly {
+      next?.touchesEnded(touches, with: event)
+      return
+    }
+    #endif
     guard !isForwardingTouches else {
       isForwardingTouches = false
       next?.touchesEnded(touches, with: event)
@@ -558,6 +608,12 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    #if os(tvOS)
+    if touches.isIndirectOnly {
+      next?.touchesCancelled(touches, with: event)
+      return
+    }
+    #endif
     guard !isForwardingTouches else {
       isForwardingTouches = false
       next?.touchesCancelled(touches, with: event)
@@ -629,7 +685,7 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       ? nil
       : model.accessibilityCustomActions.map(makeUIAccessibilityCustomAction)
 
-    if #available(iOS 17.0, *), EnvironmentVars.isUITesting {
+    if #available(iOS 17.0, tvOS 17.0, *), EnvironmentVars.isUITesting {
       // Expose the child to XCTest without changing the wrapper's VoiceOver semantics.
       automationElements = accessibilityElementsHidden
         ? nil
@@ -654,7 +710,8 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
 
     interactions.forEach(removeInteraction)
     contextMenuDelegate = nil
-    if let longTapActions = model.longTapActions,
+    if #available(iOS 13.0, tvOS 17.0, *),
+       let longTapActions = model.longTapActions,
        case let .contextMenu(contextMenu) = longTapActions {
       let delegate = ContextMenuDelegate(contextMenu: contextMenu, view: self)
       contextMenuDelegate = delegate
@@ -662,6 +719,12 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     }
 
     layer.masksToBounds = model.boundary.clipsToBounds
+
+    #if os(tvOS)
+    if isFocused, !canBecomeFocused {
+      setNeedsFocusUpdate()
+    }
+    #endif
 
     setNeedsLayout()
   }
@@ -769,7 +832,9 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       tapRecognizer?.isEnabled = false
       doubleTapRecognizer?.isEnabled = false
       longPressRecognizer?.isEnabled = false
+      #if !os(tvOS)
       hoverRecognizer?.isEnabled = false
+      #endif
       return
     }
 
@@ -793,17 +858,33 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       )
     }
 
+    #if !os(tvOS)
     if model.shouldHandleHover, hoverRecognizer == nil {
       hoverRecognizer = UIHoverGestureRecognizer(
         target: self,
         action: #selector(handleHover)
       )
     }
+    #endif
+
+    #if os(tvOS)
+    // Select presses are handled in `pressesEnded`; tap recognizers only accept direct touches so
+    // Siri Remote clicks and touch-surface taps don't fire actions twice.
+    let directTouchOnly = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    tapRecognizer?.allowedPressTypes = []
+    tapRecognizer?.allowedTouchTypes = directTouchOnly
+    doubleTapRecognizer?.allowedPressTypes = []
+    doubleTapRecognizer?.allowedTouchTypes = directTouchOnly
+    longPressRecognizer?.allowedPressTypes = [NSNumber(value: UIPress.PressType.select.rawValue)]
+    longPressRecognizer?.allowedTouchTypes = directTouchOnly
+    #endif
 
     tapRecognizer?.isEnabled = model.shouldHandleTap
     doubleTapRecognizer?.isEnabled = model.shouldHandleDoubleTap
     longPressRecognizer?.isEnabled = model.shouldHandleLongTap
+    #if !os(tvOS)
     hoverRecognizer?.isEnabled = model.shouldHandleHover
+    #endif
   }
 
   private func checkTouchableArea() {
@@ -936,6 +1017,7 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     }
   }
 
+  #if !os(tvOS)
   @objc private func handleHover(recognizer: UIHoverGestureRecognizer) {
     switch recognizer.state {
     case .began:
@@ -946,6 +1028,7 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
       break
     }
   }
+  #endif
 }
 
 extension DecoratingView {
@@ -955,6 +1038,9 @@ extension DecoratingView {
     }
 
     captureFocusIfNeeded()
+    #if os(tvOS)
+    didLongPressDuringSelect = isSelectPressActive
+    #endif
 
     if let longTapActions = model.longTapActions {
       cancelTracking(with: nil)
@@ -996,6 +1082,194 @@ extension DecoratingView: UIGestureRecognizerDelegate {
   }
 }
 
+#if os(tvOS)
+// MARK: - tvOS focus engine
+
+extension DecoratingView {
+  static let focusedScale: CGFloat = 1.08
+  static let focusedShadowOpacity: Float = 0.35
+  static let focusedShadowRadius: CGFloat = 16
+  static let focusedShadowOffset = CGSize(width: 0, height: 12)
+
+  /// A decorated block is focusable when it has anything the user can trigger with the remote:
+  /// tap/long-tap/double-tap actions or `focus.on_focus` / `focus.on_blur` actions.
+  var isTVFocusable: Bool {
+    guard let model, isEnabled else { return false }
+    return model.shouldHandleTap || model.focusActions != nil || model.blurActions != nil
+  }
+
+  override var canBecomeFocused: Bool {
+    isTVFocusable
+  }
+
+  // Containers lay out children by assigning `frame`, which is undefined for a view with a
+  // non-identity transform. Apply the frame untransformed and restore the focus scale.
+  override var frame: CGRect {
+    get { super.frame }
+    set {
+      guard !transform.isIdentity else {
+        super.frame = newValue
+        return
+      }
+      let currentTransform = transform
+      transform = .identity
+      super.frame = newValue
+      transform = currentTransform
+      updateFocusShadowGeometry()
+    }
+  }
+
+  override func willMove(toSuperview newSuperview: UIView?) {
+    super.willMove(toSuperview: newSuperview)
+    focusShadowView = nil
+  }
+
+  override func didUpdateFocus(
+    in context: UIFocusUpdateContext,
+    with coordinator: UIFocusAnimationCoordinator
+  ) {
+    super.didUpdateFocus(in: context, with: coordinator)
+    if context.nextFocusedView === self {
+      coordinator.addCoordinatedFocusingAnimations({ [weak self] _ in
+        self?.applyFocusAppearance(isFocused: true)
+      }, completion: nil)
+      model.focusActions?.asArray().perform(sendingFrom: self)
+    } else if context.previouslyFocusedView === self {
+      coordinator.addCoordinatedUnfocusingAnimations({ [weak self] _ in
+        self?.applyFocusAppearance(isFocused: false)
+      }, completion: nil)
+      model.blurActions?.asArray().perform(sendingFrom: self)
+    }
+  }
+
+  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    guard presses.containsSelect, model?.shouldHandleTap == true else {
+      super.pressesBegan(presses, with: event)
+      return
+    }
+    isSelectPressActive = true
+    didLongPressDuringSelect = false
+    isHighlighted = true
+    UIView.animate(withDuration: contentAnimationDuration) {
+      self.applyFocusAppearance(isFocused: false, keepsShadow: true)
+    }
+    model.pressStartActions?.asArray().perform(sendingFrom: self)
+  }
+
+  override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    guard presses.containsSelect, isSelectPressActive else {
+      super.pressesEnded(presses, with: event)
+      return
+    }
+    let shouldPerformActions = !didLongPressDuringSelect
+    finishSelectPress()
+    if shouldPerformActions {
+      _ = performPrimaryAction()
+    }
+  }
+
+  override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    guard presses.containsSelect, isSelectPressActive else {
+      super.pressesCancelled(presses, with: event)
+      return
+    }
+    finishSelectPress()
+  }
+
+  /// Performs the same actions a tap performs on iOS. Called for a Select press on the remote.
+  @discardableResult
+  func performPrimaryAction() -> Bool {
+    guard let actions = model?.actions?.asArray() else { return false }
+    captureFocusIfNeeded()
+    actions.perform(sendingFrom: self)
+    return true
+  }
+
+  private func finishSelectPress() {
+    isSelectPressActive = false
+    didLongPressDuringSelect = false
+    isHighlighted = false
+    UIView.animate(withDuration: contentAnimationDuration) {
+      self.applyFocusAppearance(isFocused: self.isFocused)
+    }
+    model.pressEndActions?.asArray().perform(sendingFrom: self)
+  }
+
+  private func applyFocusAppearance(isFocused: Bool, keepsShadow: Bool = false) {
+    transform = isFocused
+      ? CGAffineTransform(scaleX: Self.focusedScale, y: Self.focusedScale)
+      : .identity
+    let showsShadow = isFocused || keepsShadow
+    layer.zPosition = showsShadow ? 1 : 0
+    enclosingCollectionViewCell?.layer.zPosition = showsShadow ? 1 : 0
+    if showsShadow {
+      let shadowView = focusShadowView ?? makeFocusShadowView()
+      shadowView?.alpha = 1
+    } else {
+      focusShadowView?.alpha = 0
+    }
+    updateFocusShadowGeometry()
+  }
+
+  // The shadow lives in a sibling view placed right below this view, because this view usually
+  // clips its content (`masksToBounds`), which would also clip a layer shadow.
+  private func makeFocusShadowView() -> UIView? {
+    guard let superview else { return nil }
+    let shadowView = UIView()
+    shadowView.isUserInteractionEnabled = false
+    shadowView.backgroundColor = .clear
+    shadowView.alpha = 0
+    shadowView.layer.shadowColor = UIColor.black.cgColor
+    shadowView.layer.shadowOpacity = Self.focusedShadowOpacity
+    shadowView.layer.shadowRadius = Self.focusedShadowRadius
+    shadowView.layer.shadowOffset = Self.focusedShadowOffset
+    superview.insertSubview(shadowView, belowSubview: self)
+    focusShadowView = shadowView
+    return shadowView
+  }
+
+  private func updateFocusShadowGeometry() {
+    guard let shadowView = focusShadowView else { return }
+    guard shadowView.superview === superview else {
+      focusShadowView = nil
+      return
+    }
+    shadowView.transform = .identity
+    shadowView.bounds = bounds
+    shadowView.center = center
+    shadowView.transform = transform
+    shadowView.layer.zPosition = layer.zPosition - 0.01
+    shadowView.layer.shadowPath = UIBezierPath(
+      roundedRect: bounds,
+      cornerRadius: layer.cornerRadius
+    ).cgPath
+  }
+
+  private var enclosingCollectionViewCell: UICollectionViewCell? {
+    var view = superview
+    while let current = view {
+      if let cell = current as? UICollectionViewCell {
+        return cell
+      }
+      view = current.superview
+    }
+    return nil
+  }
+}
+
+extension Set<UIPress> {
+  fileprivate var containsSelect: Bool {
+    contains { $0.type == .select }
+  }
+}
+
+extension Set<UITouch> {
+  fileprivate var isIndirectOnly: Bool {
+    !isEmpty && allSatisfy { $0.type == .indirect }
+  }
+}
+#endif
+
 extension DecoratingView.HighlightState {
   var alpha: CGFloat {
     switch self {
@@ -1031,6 +1305,19 @@ private let contentAnimationDuration = UIStyles.AnimationDuration.touchHighlight
 
 extension BlurEffect {
   fileprivate func cast() -> UIBlurEffect.Style {
+    #if os(tvOS)
+    // tvOS has no `system*Material` blur styles; fall back to the closest classic style.
+    switch self {
+    case .extraLight: .extraLight
+    case .light, .systemUltraThinMaterialLight, .systemThinMaterialLight,
+         .systemMaterialLight, .systemThickMaterialLight, .systemChromeMaterialLight: .light
+    case .dark, .systemUltraThinMaterialDark, .systemThinMaterialDark,
+         .systemMaterialDark, .systemThickMaterialDark, .systemChromeMaterialDark: .dark
+    case .regular, .systemUltraThinMaterial, .systemThinMaterial,
+         .systemMaterial, .systemThickMaterial, .systemChromeMaterial: .regular
+    case .prominent: .prominent
+    }
+    #else
     switch self {
     case .extraLight: .extraLight
     case .light: .light
@@ -1053,6 +1340,7 @@ extension BlurEffect {
     case .systemThickMaterialDark: .systemThickMaterialDark
     case .systemChromeMaterialDark: .systemChromeMaterialDark
     }
+    #endif
   }
 }
 

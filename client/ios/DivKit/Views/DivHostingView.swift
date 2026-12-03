@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import SwiftUI
 import VGSL
 
@@ -56,7 +56,7 @@ public struct DivHostingView: UIViewRepresentable {
     return CGSize(width: width, height: height)
   }
 
-  @available(iOS 16.0, *)
+  @available(iOS 16.0, tvOS 16.0, *)
   public func sizeThatFits(
     _ proposal: ProposedViewSize,
     uiView _: UIView,

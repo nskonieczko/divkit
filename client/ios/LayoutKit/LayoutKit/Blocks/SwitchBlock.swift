@@ -2,6 +2,11 @@ import CoreGraphics
 import Foundation
 import VGSL
 
+#if os(tvOS)
+// `UISwitch` is unavailable on tvOS; mirror the iOS switch metrics for layout.
+private let uiSwitchSize = CGSize(width: 51, height: 31)
+#endif
+
 public final class SwitchBlock: Block {
   public let widthTrait: LayoutTrait
   public let heightTrait: LayoutTrait

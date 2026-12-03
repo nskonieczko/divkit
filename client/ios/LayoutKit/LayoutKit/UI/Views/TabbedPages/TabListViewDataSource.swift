@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -86,6 +86,19 @@ final class TabListItemCell: UICollectionViewCell {
   required init(coder _: NSCoder) {
     fatalError("init(coder:) has not been implemented")
   }
+
+  #if os(tvOS)
+  override func didUpdateFocus(
+    in context: UIFocusUpdateContext,
+    with coordinator: UIFocusAnimationCoordinator
+  ) {
+    super.didUpdateFocus(in: context, with: coordinator)
+    coordinator.addCoordinatedAnimations({ [weak self] in
+      guard let self else { return }
+      transform = isFocused ? CGAffineTransform(scaleX: 1.1, y: 1.1) : .identity
+    }, completion: nil)
+  }
+  #endif
 
   override func layoutSubviews() {
     super.layoutSubviews()

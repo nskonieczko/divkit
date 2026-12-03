@@ -53,7 +53,7 @@ public final class GradientBlock: BlockWithTraits {
 extension GradientBlock: LayoutCachingDefaultImpl {}
 extension GradientBlock: ElementStateUpdatingDefaultImpl {}
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 
 extension GradientBlock {

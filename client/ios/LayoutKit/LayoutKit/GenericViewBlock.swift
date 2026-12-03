@@ -1,7 +1,7 @@
 import CoreGraphics
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -23,7 +23,7 @@ public final class GenericViewBlock: BlockWithTraits {
     case intrinsic(IntrinsicCalculator)
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
   public typealias LayerType = CALayer
   #else
   public typealias LayerType = AnyObject
@@ -135,7 +135,7 @@ public final class GenericViewBlock: BlockWithTraits {
 extension GenericViewBlock: LayoutCachingDefaultImpl {}
 extension GenericViewBlock: ElementStateUpdatingDefaultImpl {}
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 extension GenericViewBlock {
   public static func makeIntrinsicSized(for view: ViewType) -> GenericViewBlock {
     let calculator = ClosureIntrinsicCalculator(

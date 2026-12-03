@@ -35,6 +35,10 @@ final class DecoratingBlock: WrapperBlock {
   let path: UIElementPath?
   let isFocused: Bool
   let captureFocusOnAction: Bool
+  /// Performed when the view gains focus through the focus engine (tvOS only).
+  let focusActions: NonEmptyArray<UserInterfaceAction>?
+  /// Performed when the view loses focus through the focus engine (tvOS only).
+  let blurActions: NonEmptyArray<UserInterfaceAction>?
 
   var intrinsicContentWidth: CGFloat {
     child.intrinsicContentWidth.roundedToScreenScale + paddings.horizontal.sum
@@ -92,7 +96,9 @@ final class DecoratingBlock: WrapperBlock {
     reuseId: String? = nil,
     path: UIElementPath? = nil,
     isFocused: Bool = false,
-    captureFocusOnAction: Bool = DecoratingBlock.defaultCaptureFocusOnAction
+    captureFocusOnAction: Bool = DecoratingBlock.defaultCaptureFocusOnAction,
+    focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
   ) {
     self.child = child
     self.backgroundColor = backgroundColor
@@ -119,6 +125,8 @@ final class DecoratingBlock: WrapperBlock {
     self.path = path
     self.isFocused = isFocused
     self.captureFocusOnAction = captureFocusOnAction
+    self.focusActions = focusActions
+    self.blurActions = blurActions
   }
 
   func ascent(forWidth width: CGFloat) -> CGFloat? {
@@ -174,6 +182,8 @@ final class DecoratingBlock: WrapperBlock {
       && isEmpty == other.isEmpty
       && path == other.path
       && isFocused == other.isFocused
+      && focusActions == other.focusActions
+      && blurActions == other.blurActions
   }
 
   func makeCopy(wrapping child: Block) -> DecoratingBlock {
@@ -212,7 +222,9 @@ extension DecoratingBlock {
     reuseId: String? = nil,
     path: UIElementPath? = nil,
     isFocused: Bool? = nil,
-    captureFocusOnAction: Bool? = nil
+    captureFocusOnAction: Bool? = nil,
+    focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil
   ) -> DecoratingBlock {
     DecoratingBlock(
       child: child ?? self.child,
@@ -239,7 +251,9 @@ extension DecoratingBlock {
       reuseId: reuseId ?? self.reuseId,
       path: path ?? self.path,
       isFocused: isFocused ?? self.isFocused,
-      captureFocusOnAction: captureFocusOnAction ?? self.captureFocusOnAction
+      captureFocusOnAction: captureFocusOnAction ?? self.captureFocusOnAction,
+      focusActions: focusActions ?? self.focusActions,
+      blurActions: blurActions ?? self.blurActions
     )
   }
 }

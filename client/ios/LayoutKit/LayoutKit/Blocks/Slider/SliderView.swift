@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -52,7 +52,9 @@ final class SliderView: BlockView, VisibleBoundsTrackingLeaf {
   init() {
     super.init(frame: .zero)
     recognizer.addTarget(self, action: #selector(handleTap))
+    #if !os(tvOS)
     isExclusiveTouch = true
+    #endif
     recognizer.minimumPressDuration = 0
     addGestureRecognizer(recognizer)
   }

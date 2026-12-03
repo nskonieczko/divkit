@@ -31,6 +31,7 @@ let package = Package(
   name: "DivKit",
   platforms: [
     .iOS(.v13),
+    .tvOS(.v15),
     .macOS(.v10_15),
   ],
   products: [
@@ -124,6 +125,14 @@ let package = Package(
       ],
       path: "Serialization",
       swiftSettings: swiftSettings
+    ),
+    .testTarget(
+      name: "DivKitTVOSTests",
+      dependencies: [
+        "DivKit",
+        "LayoutKit",
+      ],
+      path: "DivKitTVOSTests"
     ),
   ]
 )

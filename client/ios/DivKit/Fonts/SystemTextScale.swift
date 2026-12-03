@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 
 struct SystemTextScale: Sendable {
@@ -14,11 +14,14 @@ struct SystemTextScale: Sendable {
       return
     }
 
-    let styles: [(style: UIFont.TextStyle, size: CGFloat)] = [
+    var styles: [(style: UIFont.TextStyle, size: CGFloat)] = [
       (.caption2, 11), (.caption1, 12), (.footnote, 13), (.subheadline, 15),
       (.callout, 16), (.body, 17), (.title3, 20), (.title2, 22),
-      (.title1, 28), (.largeTitle, 34),
+      (.title1, 28),
     ]
+    #if os(iOS)
+    styles.append((.largeTitle, 34))
+    #endif
 
     let traits = UITraitCollection(preferredContentSizeCategory: category)
 

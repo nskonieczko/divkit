@@ -61,7 +61,7 @@ final class ImageWithPreviewHolder: ImageHolder {
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 extension Image {
   fileprivate var firstFrame: Image {
     images?.first ?? self

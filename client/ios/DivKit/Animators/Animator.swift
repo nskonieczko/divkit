@@ -2,7 +2,7 @@ import Foundation
 import LayoutKit
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -203,7 +203,7 @@ final class ValueAnimator<I: ValueInterpolator>: Animator {
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 private let currentMediaTime = CACurrentMediaTime
 typealias DisplayLink = CADisplayLink
 extension CADisplayLink {

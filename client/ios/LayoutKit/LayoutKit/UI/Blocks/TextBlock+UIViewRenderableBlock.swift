@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import Foundation
 import UIKit
 import VGSL
@@ -343,11 +343,13 @@ final class TextBlockView: UIView {
 
   override func resignFirstResponder() -> Bool {
     let result = super.resignFirstResponder()
+    #if !os(tvOS)
     NotificationCenter.default.removeObserver(
       self,
       name: UIMenuController.willHideMenuNotification,
       object: nil
     )
+    #endif
     return result
   }
 
@@ -356,9 +358,11 @@ final class TextBlockView: UIView {
   }
 
   override func copy(_: Any?) {
+    #if !os(tvOS)
     if let selection {
       UIPasteboard.general.string = selection.getSelectedText()
     }
+    #endif
 
     selection = nil
     setNeedsDisplay()
@@ -369,7 +373,9 @@ final class TextBlockView: UIView {
 
     guard let textLayout else { return }
 
+    #if !os(tvOS)
     UIMenuController.shared.hideMenu(animated: true)
+    #endif
     let textModel = TextSelection.TextModel(layout: textLayout, text: model.text)
     let point = TextSelection.Point(
       point: gesture.location(in: gesture.view),
@@ -384,6 +390,7 @@ final class TextBlockView: UIView {
   }
 
   func handleSelectionTapEnded(_: UIGestureRecognizer) {
+    #if !os(tvOS)
     guard let selectionRect = selection?.rect else {
       return
     }
@@ -394,6 +401,7 @@ final class TextBlockView: UIView {
       name: UIMenuController.willHideMenuNotification,
       object: nil
     )
+    #endif
   }
 
   func drawText(
@@ -432,8 +440,17 @@ final class TextBlockView: UIView {
     masksLayer?.update(with: runs)
   }
 
+  // Text selection relies on touch gestures and the edit menu, which tvOS lacks.
+  private static var isTextSelectionSupported: Bool {
+    #if os(tvOS)
+    false
+    #else
+    true
+    #endif
+  }
+
   private func configureRecognizers() {
-    if model.canSelect {
+    if Self.isTextSelectionSupported, model.canSelect {
       let doubleTapSelectionRecognizer = UITapGestureRecognizer(
         target: self,
         action: #selector(handleSelectionDoubleTap(_:))
@@ -475,7 +492,9 @@ final class TextBlockView: UIView {
   }
 
   @objc private func handleHideSelectionMenuTap(_: UITapGestureRecognizer) {
+    #if !os(tvOS)
     UIMenuController.shared.hideMenu(animated: true)
+    #endif
   }
 
   @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
