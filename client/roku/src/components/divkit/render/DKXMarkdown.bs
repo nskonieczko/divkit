@@ -1,0 +1,232 @@
+' Converts the bundled markdown extension to ordinary Div text, ranges and inline images.
+' This is a safe, deliberately bounded Markdown dialect, not an HTML renderer.
+function DKX_Markdown(source as string, fontSize = 14 as dynamic, path = "" as string) as object
+    result = { text: "", ranges: [], images: [], unsupported: [], path: path }
+    lines = source.Replace(Chr(13) + Chr(10), Chr(10)).Replace(Chr(13), Chr(10)).Split(Chr(10))
+    fenced = false
+    fence = ""
+    for i = 0 to lines.Count() - 1
+        line = lines[i]
+        trimmed = line.Trim()
+        marker = Left(trimmed, 3)
+        if marker = "```" or marker = "~~~"
+            if not fenced
+                fenced = true
+                fence = marker
+            else if marker = fence
+                fenced = false
+            end if
+        else
+            if result.text <> "" then result.text = result.text + Chr(10)
+            start = Len(result.text)
+            if fenced
+                result.text = result.text + line
+                DKX_MDRange(result, start, { font_family: "monospace", background: { type: "solid", color: "#14000000" } })
+            else
+                level = 0
+                while level < 6 and Mid(trimmed, level + 1, 1) = "#"
+                    level = level + 1
+                end while
+                if level > 0 and Mid(trimmed, level + 1, 1) = " "
+                    line = Mid(trimmed, level + 2)
+                    line = CreateObject("roRegex", " +#+ *$", "").Replace(line, "")
+                else
+                    level = 0
+                    if Left(trimmed, 2) = "> "
+                        line = Mid(trimmed, 3)
+                    else if Left(trimmed, 2) = "- " or Left(trimmed, 2) = "* " or Left(trimmed, 2) = "+ "
+                        line = Chr(&h2022) + " " + Mid(trimmed, 3)
+                    end if
+                end if
+                DKX_MDInline(result, line, 0)
+                if level > 0
+                    sizes = [2.0, 1.5, 1.25, 1.1, 1.0, 1.0]
+                    DKX_MDRange(result, start, { font_weight: "bold", font_size: Int(fontSize * sizes[level - 1] + 0.5) })
+                end if
+            end if
+        end if
+    end for
+    if fenced then DKX_MDUnsupported(result, "unclosed_code_fence")
+    return result
+end function
+
+sub DKX_MDInline(out as object, source as string, depth as integer)
+    if depth > 16
+        out.text = out.text + source
+        DKX_MDUnsupported(out, "nesting_limit")
+        return
+    end if
+    i = 1
+    while i <= Len(source)
+        ch = Mid(source, i, 1)
+        start = Len(out.text)
+        advance = 0
+        if ch = "\" and i < Len(source)
+            nextChar = Mid(source, i + 1, 1)
+            if Instr(1, "\`*_{}[]<>()#+-.!|~", nextChar) > 0
+                out.text = out.text + nextChar
+                advance = 2
+            end if
+        end if
+        image = ch = "!" and Mid(source, i + 1, 1) = "["
+        if advance = 0 and (ch = "[" or image)
+            labelStart = i + 1
+            if image then labelStart = labelStart + 1
+            close = DKX_MDFind(source, "](", labelStart)
+            if close > 0
+                urlEnd = DKX_MDUrlEnd(source, close + 2)
+                if urlEnd > 0
+                    label = Mid(source, labelStart, close - labelStart)
+                    url = Mid(source, close + 2, urlEnd - close - 2).Trim()
+                    title = Instr(1, url, " " + Chr(34))
+                    if title > 0 then url = Left(url, title - 1)
+                    if Left(url, 1) = "<" and Right(url, 1) = ">" then url = Mid(url, 2, Len(url) - 2)
+                    if DKX_MDSafeUrl(url)
+                        if image
+                            out.images.Push({ start: start, url: url, width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 20 } })
+                        else
+                            DKX_MDInline(out, label, depth + 1)
+                            DKX_MDLink(out, start, url)
+                        end if
+                    else
+                        DKX_MDInline(out, label, depth + 1)
+                        DKX_MDUnsupported(out, "unsafe_url")
+                    end if
+                    advance = urlEnd - i + 1
+                end if
+            end if
+        end if
+        if advance = 0 and (ch = "*" or ch = "_" or ch = "~" or ch = "`")
+            token = ch
+            if Mid(source, i, 3) = "***" or Mid(source, i, 3) = "___"
+                token = ch + ch + ch
+            else if Mid(source, i, 2) = "**" or Mid(source, i, 2) = "__" or Mid(source, i, 2) = "~~" or Mid(source, i, 2) = "``"
+                token = ch + ch
+            end if
+            close = DKX_MDClosing(source, token, i + Len(token))
+            if close > i + Len(token) and (ch <> "~" or Len(token) = 2)
+                body = Mid(source, i + Len(token), close - i - Len(token))
+                if ch = "`"
+                    out.text = out.text + body.Replace(Chr(10), " ")
+                    DKX_MDRange(out, start, { font_family: "monospace", background: { type: "solid", color: "#14000000" } })
+                else
+                    DKX_MDInline(out, body, depth + 1)
+                    if ch = "~"
+                        DKX_MDRange(out, start, { strike: "single" })
+                    else
+                        if Len(token) >= 2 then DKX_MDRange(out, start, { font_weight: "bold" })
+                        if Len(token) = 1 or Len(token) = 3 then DKX_MDUnsupported(out, "italic_font_unavailable")
+                    end if
+                end if
+                advance = close + Len(token) - i
+            end if
+        end if
+        if advance = 0 and ch = "<"
+            close = Instr(i + 1, source, ">")
+            if close > 0
+                url = Mid(source, i + 1, close - i - 1)
+                if Left(url, 7) = "http://" or Left(url, 8) = "https://" or Left(url, 7) = "mailto:"
+                    out.text = out.text + url
+                    DKX_MDLink(out, start, url)
+                    advance = close - i + 1
+                else
+                    DKX_MDUnsupported(out, "html_not_rendered")
+                end if
+            end if
+        end if
+        if advance = 0 and ch = "&"
+            tail = Mid(source, i)
+            entities = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": Chr(34), "&apos;": "'", "&nbsp;": Chr(160) }
+            for each key in entities
+                if Left(tail, Len(key)) = key
+                    out.text = out.text + entities[key]
+                    advance = Len(key)
+                    exit for
+                end if
+            end for
+        end if
+        if advance = 0
+            out.text = out.text + ch
+            advance = 1
+        end if
+        i = i + advance
+    end while
+end sub
+
+function DKX_MDClosing(source as string, token as string, start as integer) as integer
+    found = DKX_MDFind(source, token, start)
+    if Left(token, 1) <> "*" and Left(token, 1) <> "_" then return found
+    while found > 0
+        runLength = 0
+        while Mid(source, found + runLength, 1) = Left(token, 1)
+            runLength = runLength + 1
+        end while
+        if Len(token) = 1 and runLength = 2
+            found = DKX_MDFind(source, token, found + runLength)
+        else
+            if Len(token) = 1 and runLength = 3 then return found + 2
+            if Len(token) = 2 and runLength = 3
+                body = Mid(source, start, found - start)
+                marks = Len(body) - Len(body.Replace(Left(token, 1), ""))
+                if marks mod 2 = 1 then return found + 1
+            end if
+            return found
+        end if
+    end while
+    return 0
+end function
+
+function DKX_MDFind(source as string, token as string, start as integer) as integer
+    found = Instr(start, source, token)
+    while found > 0
+        escapes = 0
+        at = found - 1
+        while at > 0 and Mid(source, at, 1) = "\"
+            escapes = escapes + 1
+            at = at - 1
+        end while
+        if escapes mod 2 = 0 then return found
+        found = Instr(found + Len(token), source, token)
+    end while
+    return 0
+end function
+
+function DKX_MDUrlEnd(source as string, start as integer) as integer
+    nesting = 0
+    for i = start to Len(source)
+        ch = Mid(source, i, 1)
+        if ch = "(" then nesting = nesting + 1
+        if ch = ")"
+            if nesting = 0 then return i
+            nesting = nesting - 1
+        end if
+    end for
+    return 0
+end function
+
+function DKX_MDSafeUrl(url as string) as boolean
+    if url = "" then return false
+    normalized = LCase(url)
+    colon = Instr(1, normalized, ":")
+    if colon = 0 then return true
+    scheme = Left(normalized, colon - 1)
+    return scheme = "http" or scheme = "https" or scheme = "mailto" or scheme = "tel" or scheme = "pkg" or scheme = "div-action"
+end function
+
+sub DKX_MDLink(out as object, start as integer, url as string)
+    DKX_MDRange(out, start, { underline: "single", actions: [{ log_id: out.path + "_markdown_link_" + start.ToStr(), url: url }] })
+end sub
+
+sub DKX_MDRange(out as object, start as integer, style as object)
+    if Len(out.text) <= start then return
+    style.start = start
+    style["end"] = Len(out.text)
+    out.ranges.Push(style)
+end sub
+
+sub DKX_MDUnsupported(out as object, reason as string)
+    for each item in out.unsupported
+        if item = reason then return
+    end for
+    out.unsupported.Push(reason)
+end sub
