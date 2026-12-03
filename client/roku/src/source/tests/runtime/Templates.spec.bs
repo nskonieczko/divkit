@@ -1,0 +1,83 @@
+namespace tests
+    @suite("DivKit templates")
+    class TemplatesTests extends rooibos.BaseTestSuite
+
+        function resolve(templatesJson as string, divJson as string) as object
+            return DKR_ResolveTemplates(ParseJson(divJson), ParseJson(templatesJson))
+        end function
+
+        @describe("DKR_ResolveTemplates")
+
+        @it("resolves a property link and keeps template defaults")
+        function _()
+            res = m.resolve(`{"title":{"type":"text","font_size":18,"$text":"title_text"}}`, `{"type":"title","title_text":"Hello"}`)
+            m.assertEqual(res.type, "text")
+            m.assertEqual(res.text, "Hello")
+            m.assertEqual(res.font_size, 18)
+        end function
+
+        @it("lets instance properties override template defaults")
+        function _()
+            res = m.resolve(`{"title":{"type":"text","font_size":18}}`, `{"type":"title","font_size":20,"text":"x"}`)
+            m.assertEqual(res.font_size, 20)
+        end function
+
+        @it("resolves a link to a link through nested templates")
+        function _()
+            res = m.resolve(`{"t_0":{"type":"text","$text":"link"},"t_1":{"type":"t_0","$link":"link_to_link"}}`, `{"type":"t_1","link_to_link":"Some text"}`)
+            m.assertEqual(res.type, "text")
+            m.assertEqual(res.text, "Some text")
+        end function
+
+        @it("supports link override in an outer template")
+        function _()
+            res = m.resolve(`{"t_0":{"type":"text","$text":"link"},"t_1":{"type":"t_0","$text":"link_override"}}`, `{"type":"t_1","link_override":"Override"}`)
+            m.assertEqual(res.text, "Override")
+        end function
+
+        @it("cascades context into children of a template body")
+        function _()
+            res = m.resolve(`{"card":{"type":"container","items":[{"type":"text","$text":"caption"}]}}`, `{"type":"card","caption":"X"}`)
+            m.assertEqual(res.type, "container")
+            m.assertEqual(res.items[0].text, "X")
+            m.assertFalse(res.items[0].DoesExist("__dk_tb"))
+        end function
+
+        @it("lets outer instance values override nested template usages inside a body")
+        function _()
+            res = m.resolve(`{"title":{"type":"text","$text":"title_text"},"row":{"type":"container","items":[{"type":"title","title_text":"default"}]}}`, `{"type":"row","title_text":"outer"}`)
+            m.assertEqual(res.items[0].text, "outer")
+        end function
+
+        @it("keeps instance-provided child data isolated from outer context")
+        function _()
+            res = m.resolve(`{"title":{"type":"text","$text":"title_text"},"row":{"type":"container"}}`, `{"type":"row","title_text":"outer","items":[{"type":"title","title_text":"own"}]}`)
+            m.assertEqual(res.items[0].text, "own")
+        end function
+
+        @it("resolves templates inside states, tabs, tooltips and item builder prototypes")
+        function _()
+            t = `{"title":{"type":"text","$text":"t"}}`
+            res = m.resolve(t, `{"type":"state","states":[{"state_id":"a","div":{"type":"title","t":"s"}}],"tooltips":[{"id":"tt","div":{"type":"title","t":"tip"}}],"item_builder":{"prototypes":[{"div":{"type":"title","t":"p"}}]}}`)
+            m.assertEqual(res.states[0].div.text, "s")
+            m.assertEqual(res.tooltips[0].div.text, "tip")
+            m.assertEqual(res.item_builder.prototypes[0].div.text, "p")
+            tabs = m.resolve(t, `{"type":"tabs","items":[{"title":"A","div":{"type":"title","t":"tab"}}]}`)
+            m.assertEqual(tabs.items[0].div.text, "tab")
+            m.assertEqual(tabs.items[0].title, "A")
+        end function
+
+        @it("does not loop forever on cyclic templates")
+        function _()
+            res = m.resolve(`{"a":{"type":"b"},"b":{"type":"a"}}`, `{"type":"a"}`)
+            m.assertNotInvalid(res)
+        end function
+
+        @it("resolves card states")
+        function _()
+            card = DKR_ResolveCardTemplates(ParseJson(`{"log_id":"x","states":[{"state_id":0,"div":{"type":"title","t":"root"}}]}`), ParseJson(`{"title":{"type":"text","$text":"t"}}`))
+            m.assertEqual(card.states[0].div.text, "root")
+            m.assertEqual(card.log_id, "x")
+        end function
+    end class
+end namespace

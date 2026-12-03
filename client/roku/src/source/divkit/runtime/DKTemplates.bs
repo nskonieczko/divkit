@@ -1,0 +1,204 @@
+' Template resolution, ported from the Web client (utils/applyTemplate.ts + Root.processTemplate).
+' Templates are applied eagerly over the whole div tree. Template reference values
+' ("$prop": "link") resolve from the accumulated template context that cascades into children.
+
+function DKR_TemplateMarker() as string
+    return "__dk_tb"
+end function
+
+' Resolves templates for a single div (and all nested divs). Returns a new tree.
+function DKR_ResolveTemplates(div as object, templates as object) as object
+    state = DKR_TemplatesNewState(templates)
+    res = DKR_TemplatesWalkDiv(div, { values: invalid }, state)
+    DKR_TemplatesCleanup(state)
+    return res
+end function
+
+' Resolves templates for every state's div of a `card` object.
+function DKR_ResolveCardTemplates(card as object, templates as object) as object
+    state = DKR_TemplatesNewState(templates)
+    out = DKR_TemplatesShallowCopy(card)
+    out.states = DKR_TemplatesWalkWrapped(card.states, "div", { values: invalid }, state)
+    if out.states = invalid then out.Delete("states")
+    DKR_TemplatesCleanup(state)
+    return out
+end function
+
+function DKR_TemplatesNewState(templates as dynamic) as object
+    if type(templates) <> "roAssociativeArray"
+        templates = {}
+    end if
+    return { templates: templates, marked: [] }
+end function
+
+sub DKR_TemplatesCleanup(state as object)
+    marker = DKR_TemplateMarker()
+    for each obj in state.marked
+        obj.Delete(marker)
+    end for
+end sub
+
+function DKR_TemplatesShallowCopy(obj as object) as object
+    res = {}
+    res.SetModeCaseSensitive()
+    for each key in obj
+        res[key] = obj[key]
+    end for
+    return res
+end function
+
+function DKR_TemplatesIsString(value as dynamic) as boolean
+    t = type(value)
+    return t = "roString" or t = "String"
+end function
+
+function DKR_TemplatesWalkDiv(div as dynamic, ctx as object, state as object) as dynamic
+    if type(div) <> "roAssociativeArray" then return div
+    processed = DKR_ProcessTemplate(div, ctx, state)
+    json = processed.json
+    childCtx = processed.ctx
+    out = DKR_TemplatesShallowCopy(json)
+    out.Delete(DKR_TemplateMarker())
+
+    if type(json.items) = "roArray"
+        if json.type = "tabs"
+            out.items = DKR_TemplatesWalkWrapped(json.items, "div", childCtx, state)
+        else
+            items = []
+            for each item in json.items
+                items.Push(DKR_TemplatesWalkDiv(item, childCtx, state))
+            end for
+            out.items = items
+        end if
+    end if
+    if type(json.states) = "roArray"
+        out.states = DKR_TemplatesWalkWrapped(json.states, "div", childCtx, state)
+    end if
+    if type(json.tooltips) = "roArray"
+        out.tooltips = DKR_TemplatesWalkWrapped(json.tooltips, "div", childCtx, state)
+    end if
+    if type(json.item_builder) = "roAssociativeArray"
+        builder = DKR_TemplatesShallowCopy(json.item_builder)
+        if type(builder.prototypes) = "roArray"
+            builder.prototypes = DKR_TemplatesWalkWrapped(builder.prototypes, "div", childCtx, state)
+        end if
+        out.item_builder = builder
+    end if
+    return out
+end function
+
+function DKR_TemplatesWalkWrapped(list as dynamic, key as string, ctx as object, state as object) as dynamic
+    if type(list) <> "roArray" then return list
+    res = []
+    for each it in list
+        if type(it) = "roAssociativeArray" and type(it[key]) = "roAssociativeArray"
+            n = DKR_TemplatesShallowCopy(it)
+            n.Delete(DKR_TemplateMarker())
+            n[key] = DKR_TemplatesWalkDiv(it[key], ctx, state)
+            res.Push(n)
+        else
+            res.Push(it)
+        end if
+    end for
+    return res
+end function
+
+function DKR_ProcessTemplate(json as object, ctx as object, state as object) as object
+    used = {}
+    used.SetModeCaseSensitive()
+    if DKR_TemplatesIsString(json.type)
+        used[json.type] = true
+    end if
+    while DKR_TemplatesIsString(json.type) and state.templates.DoesExist(json.type)
+        applied = DKR_ApplyTemplate(json, ctx, state)
+        json = applied.json
+        ctx = applied.ctx
+        if not DKR_TemplatesIsString(json.type) or used.DoesExist(json.type) then exit while
+        used[json.type] = true
+    end while
+    return { json: json, ctx: ctx }
+end function
+
+function DKR_ApplyTemplate(json as object, ctx as object, state as object) as object
+    marker = DKR_TemplateMarker()
+    template = state.templates[json.type]
+    contextOverridesJson = json.DoesExist(marker)
+    newValues = {}
+    newValues.SetModeCaseSensitive()
+
+    if contextOverridesJson
+        DKR_TemplatesCopyJsonKeys(json, newValues)
+        DKR_TemplatesCopyAll(ctx.values, newValues)
+    else
+        DKR_TemplatesCopyAll(ctx.values, newValues)
+        DKR_TemplatesCopyJsonKeys(json, newValues)
+    end if
+
+    newJson = {}
+    newJson.SetModeCaseSensitive()
+    if type(template) = "roAssociativeArray"
+        DKR_TemplatesCopyTemplated(newJson, template, newValues, state)
+    end if
+    DKR_TemplatesCopyJsonKeys(json, newJson)
+    return { json: newJson, ctx: { values: newValues } }
+end function
+
+sub DKR_TemplatesCopyAll(src as dynamic, dst as object)
+    if type(src) <> "roAssociativeArray" then return
+    for each key in src
+        dst[key] = src[key]
+    end for
+end sub
+
+sub DKR_TemplatesCopyJsonKeys(json as object, dst as object)
+    marker = DKR_TemplateMarker()
+    for each key in json
+        if key <> "type" and key <> marker
+            dst[key] = json[key]
+        end if
+    end for
+end sub
+
+' Copies a template body into `base`, resolving "$key": "link" references.
+sub DKR_TemplatesCopyTemplated(base as object, extender as object, values as object, state as object)
+    if type(extender) = "roArray"
+        for each item in extender
+            base.Push(DKR_TemplatesCopyBodyValue(item, values, state))
+        end for
+        return
+    end if
+    marker = DKR_TemplateMarker()
+    for each key in extender
+        if key <> marker and Left(key, 1) <> "$"
+            base[key] = DKR_TemplatesCopyBodyValue(extender[key], values, state)
+        end if
+    end for
+    for each key in extender
+        if Left(key, 1) = "$"
+            link = extender[key]
+            if DKR_TemplatesIsString(link) and values.DoesExist(link)
+                val = values[link]
+                if val <> invalid
+                    base[Mid(key, 2)] = val
+                end if
+            end if
+        end if
+    end for
+end sub
+
+function DKR_TemplatesCopyBodyValue(item as dynamic, values as object, state as object) as dynamic
+    t = type(item)
+    if t = "roAssociativeArray"
+        child = {}
+        child.SetModeCaseSensitive()
+        child[DKR_TemplateMarker()] = true
+        state.marked.Push(child)
+        DKR_TemplatesCopyTemplated(child, item, values, state)
+        return child
+    else if t = "roArray"
+        arr = []
+        DKR_TemplatesCopyTemplated(arr, item, values, state)
+        return arr
+    end if
+    return item
+end function

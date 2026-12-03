@@ -1,15 +1,23 @@
 'use strict';
-// Builds the Rooibos test channel and runs it headlessly with brs-node.
+// Builds a Rooibos test channel and runs it headlessly with brs-node.
+// Usage: node scripts/run-unit-tests.js [--project bsconfig.test.json] [--verbose]
+const fs = require('fs');
 const path = require('path');
 const { ROOT, bsc, zipDir, runBrs } = require('./lib');
 
-bsc('bsconfig.test.json');
-const zip = path.join(ROOT, 'build', 'unit.zip');
-zipDir(path.join(ROOT, 'build', 'unit'), zip);
+const args = process.argv.slice(2);
+const projIdx = args.indexOf('--project');
+const project = projIdx >= 0 ? args[projIdx + 1] : 'bsconfig.test.json';
+const config = JSON.parse(fs.readFileSync(path.join(ROOT, project), 'utf8'));
+const stagingDir = path.join(ROOT, config.stagingDir);
+
+bsc(project);
+const zip = stagingDir.replace(/\/$/, '') + '.zip';
+zipDir(stagingDir, zip);
 const { out } = runBrs(zip);
-const verbose = process.argv.includes('--verbose');
+const verbose = args.includes('--verbose');
 const lines = out.split('\n');
-const report = lines.filter(l => verbose || /FAIL|Crash|Error|RESULT|Rooibos Result|Total|Passed|Failed|Ignored|Time/i.test(l));
+const report = lines.filter(l => verbose || /^\s*(Total|Passed|Crashed|Failed|Ignored|Time|RESULT):|\[Rooibos Result\]|\bFAIL\b|Crash/.test(l));
 process.stdout.write(report.join('\n') + '\n');
 if (!/\[Rooibos Result\]: PASS/.test(out)) {
     if (!verbose) {
