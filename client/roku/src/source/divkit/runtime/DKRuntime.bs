@@ -82,6 +82,7 @@ end sub
 function DKR_NewScope(c as object, json as object, parent as dynamic, path as string) as object
     s = {
         card: c, json: json, parent: parent, path: path, vars: DK_Dict(), definitions: DK_Dict(),
+        signature: DKR_ScopeSignature(json),
         evaluating: DK_Dict(), propertyCache: DK_Dict(), triggers: [], customFunctions: DK_Dict(), store: c.store, active: true,
         getVariable: DKR_ScopeGet
     }
@@ -388,9 +389,20 @@ function DKR_IdString(id as dynamic) as string
     return DK_JsonStringify(id)
 end function
 
+function DKR_ScopeSignature(div as object) as string
+    return DK_JsonStringify({
+        type: div.type, id: div.id, variables: div.variables, functions: div.functions,
+        triggers: div.variable_triggers, timers: div.timers, animators: div.animators
+    })
+end function
+
 function DKR_BuildDiv(c as object, div as dynamic, parent as object, path as string) as dynamic
     if not DK_IsDict(div) then return invalid
     s = c.scopes[path]
+    if s <> invalid and s.signature <> DKR_ScopeSignature(div)
+        DKR_DropScopes(c, path)
+        s = invalid
+    end if
     if s = invalid then s = DKR_NewScope(c, div, parent, path)
     s.json = div
     s.parent = parent
@@ -505,6 +517,12 @@ sub DKR_DropScopes(c as object, prefix as string)
     end for
     for each id in c.running.Keys()
         if c.running[id].scope.card = invalid then c.running.Delete(id)
+    end for
+    for each id in c.animators.Keys()
+        if c.animators[id].scope.card = invalid then c.animators.Delete(id)
+    end for
+    for each path in c.states.Keys()
+        if path = prefix or Left(path, Len(prefix) + 1) = prefix + "/" then c.states.Delete(path)
     end for
 end sub
 

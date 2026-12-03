@@ -88,6 +88,26 @@ namespace tests
             m.assertEqual(c.getErrors(), [])
         end function
 
+        @it("refreshes replaced scope declarations without resetting untouched siblings")
+        function _()
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"patch","states":[{"state_id":0,"div":{"type":"container","items":[{"type":"text","id":"target","text":"old"},{"type":"text","id":"stable","text":"@{n}","variables":[{"name":"n","type":"integer","value":1}]}]}}]}}`))
+            c.setVariable("n", 9, "0/items/1")
+            m.assertTrue(c.applyPatch({ changes: [{ id: "target", items: [{ type: "container", id: "new", variables: [{ name: "typed", type: "integer", value: 12 }], items: [] }] }] }))
+            m.assertEqual(c.getVariable("typed", "0/items/0").v, 12&)
+            m.assertEqual(c.getVariable("n", "0/items/1").v, 9&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
+        @it("rejects malformed patches without reporting successful application")
+        function _()
+            c = m.card()
+            m.assertFalse(c.applyPatch({}))
+            m.assertFalse(c.applyPatch({ changes: [] }))
+            m.assertFalse(c.applyPatch({ changes: [{ id: "target", items: "not an array" }] }))
+            m.assertFalse(c.applyPatch({ changes: [{ id: "target", items: [{ text: "missing type" }] }] }))
+            m.assertEqual(c.getErrors(), ["Incorrect patch", "Incorrect patch", "Incorrect patch", "Incorrect patch"])
+        end function
+
         @it("rebuilds item-builder output when data changes")
         function _()
             c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"p","variables":[{"name":"data","type":"array","value":[{"title":"old"}]}],"states":[{"state_id":0,"div":{"type":"gallery","item_builder":{"data":"@{data}","prototypes":[{"div":{"type":"text","variables":[{"name":"caption","type":"string","value":"@{it.getString('title')}"}],"text":"@{caption}"}}]}}}]}}`))

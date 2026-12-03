@@ -382,6 +382,11 @@ sub DKR_Mutate(c as object, scope as object, a as object)
 end sub
 
 function DKR_CardPatch(patch as object) as boolean
+    if not DKR_ValidPatch(patch)
+        DKR_Error(m, "Incorrect patch")
+        if DK_IsDict(patch) then DKR_Actions(m, patch.on_failed_actions, m.root)
+        return false
+    end if
     templates = DKR_Copy(m.templates)
     if not DK_IsDict(templates) then templates = DK_Dict()
     if DK_IsDict(patch.templates) then templates.Append(patch.templates)
@@ -407,6 +412,29 @@ function DKR_CardPatch(patch as object) as boolean
     DKR_Actions(m, patch.on_applied_actions, m.root)
     if DK_IsDict(m.host) and m.host.invalidate <> invalid then m.host.invalidate()
     return valid
+end function
+
+function DKR_ValidPatch(value as dynamic) as boolean
+    if not DK_IsDict(value) then return false
+    if value.templates <> invalid and not DK_IsDict(value.templates) then return false
+    patch = value
+    if value.patch <> invalid then patch = value.patch
+    if not DK_IsDict(patch) then return false
+    if patch.mode <> invalid and patch.mode <> "transactional" and patch.mode <> "partial" then return false
+    if not DK_IsArray(patch.changes) then return false
+    if patch.changes.Count() = 0 then return false
+    for each change in patch.changes
+        if not DK_IsDict(change) then return false
+        if not DK_IsString(change.id) then return false
+        if change.items <> invalid
+            if not DK_IsArray(change.items) then return false
+            for each item in change.items
+                if not DK_IsDict(item) then return false
+                if not DK_IsString(item.type) then return false
+            end for
+        end if
+    end for
+    return true
 end function
 
 function DKR_PatchWalk(value as dynamic, change as object) as integer

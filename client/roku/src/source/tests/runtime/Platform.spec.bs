@@ -25,6 +25,16 @@ namespace tests
             m.assertEqual(globals.cards.Count(), 0)
         end function
 
+        @it("imports a global snapshot atomically before running dependent triggers")
+        function _()
+            globals = DKR_CreateGlobalVariables([{ name: "x", type: "integer", value: 0 }, { name: "y", type: "integer", value: 0 }])
+            c = DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"globals","variables":[{"name":"fired","type":"integer","value":0}],"variable_triggers":[{"condition":"@{x > y}","actions":[{"typed":{"type":"set_variable","variable_name":"fired","value":{"type":"integer","value":1}}}]}],"states":[{"state_id":0,"div":{"type":"text","text":"ok"}}]}}`), { globals: globals })
+            globals.importValues({ x: { type: "integer", value: 1 }, y: { type: "integer", value: 2 } })
+            m.assertEqual(c.getVariable("fired").v, 0&)
+            m.assertEqual(c.getErrors(), [])
+            c.destroy()
+        end function
+
         function networkCard() as object
             return DKR_CreateCard(DK_JsonParse(`{"card":{"log_id":"network","variables":[{"name":"status","type":"integer","value":0}],"states":[{"state_id":0,"div":{"type":"text","id":"target","text":"old","variables":[{"name":"value","type":"string","value":"local"}]}}]}}`))
         end function
@@ -83,6 +93,10 @@ namespace tests
             m.assertEqual(c.getVariable("status").v, -1&)
             m.assertEqual(c.resolve().text, "old")
             m.assertEqual(c.getErrors().Count(), 2)
+            c.setVariable("status", 0)
+            m.assertFalse(DKR_CompleteRequest(c, action, "", { status: 200, body: "{}" }))
+            m.assertEqual(c.getVariable("status").v, -1&)
+            m.assertEqual(c.getErrors()[2], "Incorrect patch")
         end function
 
         @describe("Reference easing")

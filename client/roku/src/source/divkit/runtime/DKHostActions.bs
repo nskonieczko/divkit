@@ -62,6 +62,7 @@ function DKR_CompleteRequest(c as object, action as object, path as string, resp
     end try
     callbacks = action.on_fail_actions
     if success then callbacks = action.on_success_actions
+    scope = DKR_Scope(c, path)
     DKR_Actions(c, callbacks, scope)
     return success
 end function

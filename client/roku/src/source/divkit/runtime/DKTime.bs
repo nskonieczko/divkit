@@ -107,10 +107,12 @@ end sub
 sub DKR_CardAdvance(milliseconds as integer)
     if milliseconds < 0 then throw DKE_Error("Time cannot run backwards")
     m.clock += milliseconds
-    for each id in m.store.values.Keys()
-        entry = m.store.values[id]
-        if entry.expires <> invalid and entry.expires <= m.clock then m.store.values.Delete(id)
-    end for
+    if DK_IsDict(m.store.values)
+        for each id in m.store.values.Keys()
+            entry = m.store.values[id]
+            if entry.expires <> invalid and entry.expires <= m.clock then m.store.values.Delete(id)
+        end for
+    end if
     for each id in m.timers.Keys()
         timer = m.timers[id]
         if timer.state = "running"

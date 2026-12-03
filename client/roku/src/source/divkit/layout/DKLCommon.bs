@@ -28,7 +28,10 @@ end function
 
 ' Numeric value as Double (accepts Integer/LongInteger/Float/Double/numeric strings/booleans).
 function DKL_Num(v as dynamic, def = 0 as dynamic) as dynamic
-    if DKL_IsNumber(v) then return CDbl(v)
+    if DKL_IsNumber(v)
+        number# = v
+        return number#
+    end if
     if DKL_IsString(v)
         if v = "" then return def
         return Val(v)
@@ -84,9 +87,9 @@ end function
 
 function DKL_FormatNumber(v as dynamic) as string
     if DKL_IsNumber(v)
-        d = CDbl(v)
-        if d = Int(d) and Abs(d) < 2147483647 then return Int(d).ToStr()
-        return Str(d).Trim()
+        d# = v
+        if d# = Int(d#) and Abs(d#) < 2147483647 then return Int(d#).ToStr()
+        return Str(d#).Trim()
     end if
     return ""
 end function
