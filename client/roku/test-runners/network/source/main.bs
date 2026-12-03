@@ -1,0 +1,12 @@
+sub main()
+    screen = CreateObject("roSGScreen")
+    port = CreateObject("roMessagePort")
+    screen.SetMessagePort(port)
+    scene = screen.CreateScene("DKNetworkScene")
+    screen.Show()
+    while true
+        message = Wait(1000, port)
+        if scene.done then return
+        if type(message) = "roSGScreenEvent" and message.IsScreenClosed() then return
+    end while
+end sub

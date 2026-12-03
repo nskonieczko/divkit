@@ -3,7 +3,11 @@
   "files": [
     "manifest",
     "source/**/*",
-    { "src": "components/divkit/render/DKV*.bs", "dest": "source/tests/render/dkv" }
+    { "src": "components/divkit/render/DKV*.bs", "dest": "source/tests/render/dkv" },
+    { "src": "components/divkit/render/DKX*.bs", "dest": "source/tests/render/dkx" },
+    "components/divkit/host/DKVGifTask.xml",
+    "components/divkit/host/DKVGifTask.bs",
+    "components/divkit/render/DKVGifDecoder.bs"
   ],
   "stagingDir": "build/unit",
   "retainStagingDir": true,

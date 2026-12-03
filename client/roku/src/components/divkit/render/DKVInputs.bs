@@ -345,8 +345,37 @@ sub DKV_OpenInputDialog(r as object, rec as object)
     dlg.observeField("buttonSelected", "DKV_OnDialogButton")
     r.dialog = { node: dlg, uid: rec.uid }
     scene.dialog = dlg
+    if rec.type = "input" and rec.ext.cursorPosition <> invalid then DKV_ApplyDialogCursor(r, rec)
     DKV_ViewEvent(r, "dialog_open", rec.path, invalid)
 end sub
+
+function DKV_SetCursor(r as object, rec as object, position as dynamic) as boolean
+    if rec.type <> "input" or not DKL_IsAA(position) then return false
+    if DKL_StrField(position, "type") <> "absolute" or not DKL_IsNumber(position.start) then return false
+    if position.end <> invalid and position.end <> position.start
+        if DKV_HasFn(r.host, "onError") then r.host.onError("Roku keyboards do not expose range selection")
+        return false
+    end if
+    text = DKV_GetVariable(r, DKL_Get(rec.div, "text_variable"), "", rec.path)
+    if not DKL_IsString(text) then text = ""
+    rec.ext.cursorPosition = Int(DKL_Clamp(position.start, 0, Len(text)))
+    if r.dialog <> invalid and r.dialog.uid = rec.uid then return DKV_ApplyDialogCursor(r, rec)
+    return true
+end function
+
+function DKV_ApplyDialogCursor(r as object, rec as object) as boolean
+    dialog = r.dialog.node
+    textBox = invalid
+    if dialog.hasField("textEditBox") then textBox = dialog.textEditBox
+    if textBox = invalid and dialog.hasField("keyboard")
+        keyboard = dialog.keyboard
+        if keyboard <> invalid and keyboard.hasField("textEditBox") then textBox = keyboard.textEditBox
+    end if
+    if textBox = invalid then return false
+    if not textBox.hasField("cursorPosition") then return false
+    textBox.cursorPosition = rec.ext.cursorPosition
+    return true
+end function
 
 function DKV_Scene(r as object) as dynamic
     if r.root = invalid then return invalid

@@ -1,0 +1,144 @@
+sub init()
+    m.view = m.top.findNode("view")
+    m.view.options = { animations: false, loadImages: false, disableMedia: true }
+    m.view.observeField("event", "onViewEvent")
+    m.base = ParseJson(ReadAsciiFile("pkg:/network.json")).base
+    m.gifResults = {}
+    m.view.json = `{"card":{"log_id":"network_test","variables":[{"name":"status","type":"integer","value":0}],"states":[{"state_id":0,"div":{"type":"text","id":"target","text":"before"}}]}}`
+    m.stage = "download"
+    DKNT_Download("/patch", "on_success_actions", 1)
+end sub
+
+function DKNT_Callback(value as integer) as object
+    return [{ typed: { type: "set_variable", variable_name: "status", value: { type: "integer", value: value } } }]
+end function
+
+sub DKNT_Download(path as string, callback as string, value as integer)
+    action = { type: "download", url: m.base + path }
+    action[callback] = DKNT_Callback(value)
+    m.view.callFunc("execAction", { typed: action })
+end sub
+
+sub onViewEvent(event as object)
+    notification = event.getData()
+    if notification.name <> "network_complete" and notification.name <> "extension_loaded" and notification.name <> "image_loaded" and notification.name <> "image_failed" then return
+    try
+        if notification.name = "image_loaded" or notification.name = "image_failed"
+            if m.gifResults.DoesExist(notification.data.url)
+                m.gifResults[notification.data.url]++
+                if m.gifResults[notification.data.url] > 1 then throw "Duplicate GIF terminal event"
+            end if
+            if notification.data.url <> m.expectedGif then return
+            if m.stage = "gif_failure"
+                if notification.name <> "image_failed" or notification.data.reason = "" then throw "Missing GIF failure diagnostic"
+                print "DKNET|PASS|gif_failure"
+                m.view.callFunc("dispose")
+                m.top.done = true
+                return
+            end if
+            if notification.name <> "image_loaded" then throw "GIF decoding failed: " + notification.data.reason
+            frame = DKNT_DecodedFrame(m.view)
+            if frame = "" then throw "Decoded PNG was not installed"
+            bytes = CreateObject("roByteArray")
+            if not bytes.ReadFile(frame) then throw "Decoded PNG is absent"
+            if bytes.Count() < 8 then throw "Decoded PNG is empty"
+            if bytes[0] <> 137 or bytes[1] <> 80 or bytes[2] <> 78 or bytes[3] <> 71 then throw "Decoded frame is not PNG"
+            if m.view.callFunc("getErrors").Count() <> 0 then throw "GIF produced runtime errors"
+            print "DKNET|PASS|" + m.stage
+            if m.stage = "gif_package"
+                m.stage = "gif_http"
+                DKNT_Gif(m.base + "/gif")
+            else
+                m.stage = "gif_failure"
+                DKNT_Gif(m.base + "/gif-fail")
+            end if
+            if CreateObject("roFileSystem").Stat(frame).type <> invalid then throw "Replaced GIF leaked a frame"
+            return
+        end if
+        if notification.name = "extension_loaded"
+            if m.stage = "lottie"
+                if not notification.data.success then throw "Lottie transport failed"
+                reference = CreateObject("roSGNode", "Rectangle")
+                reference.color = "0xff0000ff"
+                if not DKNT_HasPaint(m.view, reference.color) then throw "Remote Lottie was not painted"
+                if m.view.callFunc("getErrors").Count() <> 0 then throw "Remote Lottie produced an error"
+                print "DKNET|PASS|lottie"
+                m.stage = "asset_failure"
+                DKNT_Lottie("/asset-fail")
+            else if m.stage = "asset_failure"
+                if notification.data.success then throw "Failed asset reported success"
+                found = false
+                for each error in m.view.callFunc("getErrors")
+                    if error = "HTTP 503" then found = true
+                end for
+                if not found then throw "Missing asset failure diagnostic"
+                print "DKNET|PASS|asset_failure"
+                m.stage = "gif_package"
+                DKNT_Gif("pkg:/fixtures/loop-finite.gif")
+            end if
+            return
+        end if
+        value = m.view.callFunc("getVariableValue", { name: "status" })
+        if m.stage = "download"
+            if not notification.data.success or value.v <> 1 then throw "Download or callback failed"
+            stats = m.view.callFunc("getStats")
+            if stats.types.container <> 1 then throw "Downloaded patch was not applied"
+            print "DKNET|PASS|download"
+            m.stage = "submit"
+            m.view.callFunc("execAction", { typed: { type: "submit", container_id: "form", request: { url: m.base + "/submit", headers: [{ name: "X-Test", value: "Roku" }] }, on_success_actions: DKNT_Callback(2) } })
+        else if m.stage = "submit"
+            if not notification.data.success or value.v <> 2 then throw "Submit or callback failed"
+            print "DKNET|PASS|submit"
+            m.stage = "failure"
+            DKNT_Download("/fail", "on_fail_actions", 3)
+        else
+            if notification.data.success or value.v <> 3 then throw "Failure callback failed"
+            errors = m.view.callFunc("getErrors")
+            if errors.Count() <> 1 or errors[0] <> "HTTP 503" then throw "Incorrect network diagnostics"
+            print "DKNET|PASS|failure"
+            m.stage = "lottie"
+            DKNT_Lottie("/lottie")
+        end if
+    catch e
+        print "DKNET|FAIL|" + m.stage + "|" + e.message
+        m.view.callFunc("dispose")
+        m.top.done = true
+    end try
+end sub
+
+sub DKNT_Gif(url as string)
+    m.expectedGif = url
+    m.gifResults[url] = 0
+    m.view.options = { animations: false, loadImages: true, disableMedia: false }
+    m.view.data = { card: { log_id: "network_gif", states: [{ state_id: 0, div: {
+        type: "gif", gif_url: url, width: { type: "fixed", value: 16 }, height: { type: "fixed", value: 16 }
+    } }] } }
+end sub
+
+function DKNT_DecodedFrame(node as object) as string
+    if node.subtype() = "Poster"
+        if Left(node.uri, 5) = "tmp:/" and Right(node.uri, 4) = ".png" then return node.uri
+    end if
+    for each child in node.getChildren(-1, 0)
+        uri = DKNT_DecodedFrame(child)
+        if uri <> "" then return uri
+    end for
+    return ""
+end function
+
+sub DKNT_Lottie(path as string)
+    m.view.data = { card: { log_id: "network_lottie", states: [{ state_id: 0, div: {
+        type: "gif", width: { type: "fixed", value: 16 }, height: { type: "fixed", value: 16 },
+        extensions: [{ id: "lottie", params: { lottie_url: m.base + path, is_playing: 0 } }]
+    } }] } }
+end sub
+
+function DKNT_HasPaint(node as object, color as dynamic) as boolean
+    if node.subtype() = "Rectangle"
+        if node.width > 0 and node.height > 0 and node.opacity > 0 and node.color = color then return true
+    end if
+    for each child in node.getChildren(-1, 0)
+        if DKNT_HasPaint(child, color) then return true
+    end for
+    return false
+end function

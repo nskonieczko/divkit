@@ -17,13 +17,13 @@ namespace tests
         @it("applies the dp scale and px / sp units")
         function _()
             ctx = DKLT_Ctx({ scale: 2.0, fontScale: 1.5 })
-            m.assertEqual(DKL_ToPx(ctx, 10, "dp"), 20.0)
-            m.assertEqual(DKL_ToPx(ctx, 10, "px"), 10.0)
-            m.assertEqual(DKL_ToPx(ctx, 10, "sp"), 30.0)
+            m.assertTrue(Abs(DKL_ToPx(ctx, 10, "dp") - 20) < 0.00001)
+            m.assertTrue(Abs(DKL_ToPx(ctx, 10, "px") - 10) < 0.00001)
+            m.assertTrue(Abs(DKL_ToPx(ctx, 10, "sp") - 30) < 0.00001)
             root = DKLT_Box(DKLT_Fixed(10), { type: "fixed", value: 7, unit: "px" })
             n = DKL_Layout(root, ctx, 1000, 800)
-            m.assertEqual(n.w, 20.0)
-            m.assertEqual(n.h, 7.0)
+            m.assertTrue(Abs(n.w - 20) < 0.00001)
+            m.assertTrue(Abs(n.h - 7) < 0.00001)
         end function
 
         @it("match_parent fills the parent width")

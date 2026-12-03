@@ -100,6 +100,53 @@ sub DKS_ViewCheck()
         node.callFunc("handleKey", { key: "OK", press: false })
         flag = node.callFunc("getVariableValue", { name: "flag", path: "0" })
         if reason = "" and (flag = invalid or flag.v <> true) then reason = "scoped remote switch failed"
+        node.json = `{"card":{"log_id":"feedback","variables":[{"name":"w","type":"integer","value":0}],"states":[{"state_id":0,"div":{"type":"text","text":"@{w}","width":{"type":"fixed","value":100},"height":{"type":"fixed","value":40},"layout_provider":{"width_variable_name":"w"}}}]}}`
+        feedback = node.callFunc("getVariableValue", { name: "w" })
+        if reason = "" and (feedback = invalid or feedback.v <> 100) then reason = "layout feedback failed"
+        node.json = `{"card":{"log_id":"extension_feedback","variables":[{"name":"requested","type":"integer","value":100},{"name":"measured","type":"integer","value":0}],"states":[{"state_id":0,"div":{"type":"text","text":"@{measured}","width":{"type":"fixed","value":"@{requested}"},"height":{"type":"fixed","value":40},"extensions":[{"id":"size_provider","params":{"width_variable_name":"measured"}}]}}]}}`
+        feedback = node.callFunc("getVariableValue", { name: "measured" })
+        if reason = "" and (feedback = invalid or feedback.v <> 100) then reason = "size-provider flush failed"
+        node.callFunc("setVariableValue", { name: "requested", value: 80 })
+        feedback = node.callFunc("getVariableValue", { name: "measured" })
+        if reason = "" and (feedback = invalid or feedback.v <> 80) then reason = "size-provider external reset failed"
+        node.json = `{"card":{"log_id":"feedback","states":[{"state_id":0,"div":{"type":"text","text":"storage"}}]}}`
+        node.callFunc("execAction", { typed: { type: "set_stored_value", name: "probe", value: { type: "integer", value: 42 }, lifetime: 60, scope: "card" } })
+        node.json = `{"card":{"log_id":"feedback","variables":[{"name":"restored","type":"integer","value":"@{getStoredIntegerValue('probe', 'card', 0)}"}],"states":[{"state_id":0,"div":{"type":"text","text":"ok"}}]}}`
+        restored = node.callFunc("getVariableValue", { name: "restored" })
+        if reason = "" and (restored = invalid or restored.v <> 42) then reason = "durable card storage failed"
+        node.globalVariables = { shared: { type: "integer", value: 1 } }
+        node.json = `{"card":{"log_id":"globals","states":[{"state_id":0,"div":{"type":"text","text":"@{shared}"}}]}}`
+        peer = CreateObject("roSGNode", "DivKitView")
+        m.top.appendChild(peer)
+        peer.json = node.json
+        node.callFunc("setVariableValue", { name: "shared", value: 7 })
+        shared = peer.callFunc("getVariableValue", { name: "shared" })
+        if reason = "" and (shared = invalid or shared.v <> 7) then reason = "cross-view global variables failed"
+        peer.callFunc("dispose")
+        m.top.removeChild(peer)
+        host = CreateObject("roSGNode", "DKSmokeHost")
+        host.body = `{"changes":[{"id":"download_target","items":[{"type":"separator"}]}]}`
+        node.actionHandler = host
+        node.json = `{"card":{"log_id":"network","variables":[{"name":"status","type":"integer","value":0}],"states":[{"state_id":0,"div":{"type":"text","id":"download_target","text":"old"}}]}}`
+        node.callFunc("execAction", { typed: { type: "download", url: "https://example.test/patch", on_success_actions: [{ typed: { type: "set_variable", variable_name: "status", value: { type: "integer", value: 1 } } }] } })
+        downloaded = node.callFunc("getVariableValue", { name: "status" })
+        if reason = "" and (downloaded = invalid or downloaded.v <> 1) then reason = "host download completion failed"
+        if reason = "" and host.request.method <> "GET" then reason = "download request failed"
+        node.callFunc("execAction", { typed: { type: "copy_to_clipboard", content: { type: "text", value: "copied" } } })
+        if reason = "" and node.clipboard <> "copied" then reason = "channel clipboard failed"
+        host.defer = true
+        node.callFunc("execAction", { typed: { type: "download", url: "https://example.test/patch" } })
+        staleId = host.request.id
+        node.json = `{"card":{"log_id":"replacement","states":[{"state_id":0,"div":{"type":"text","text":"replacement"}}]}}`
+        completed = node.callFunc("completeHostAction", { id: staleId, status: 200, body: host.body })
+        if reason = "" and completed then reason = "replaced card accepted stale network completion"
+        host.defer = false
+        host.body = `{"v":"5.7.4","w":16,"h":16,"fr":30,"ip":0,"op":30,"layers":[{"ty":1,"ind":1,"ip":0,"op":30,"st":0,"sw":16,"sh":16,"sc":"#ff0000","ks":{"o":{"k":100},"a":{"k":[0,0]},"p":{"k":[0,0]},"s":{"k":[100,100]},"r":{"k":0}}}]}`
+        node.json = `{"card":{"log_id":"sync_lottie","states":[{"state_id":0,"div":{"type":"gif","width":{"type":"fixed","value":16},"height":{"type":"fixed","value":16},"extensions":[{"id":"lottie","params":{"lottie_url":"https://example.test/animation","is_playing":0}}]}}]}}`
+        reference = CreateObject("roSGNode", "Rectangle")
+        reference.color = "0xff0000ff"
+        if reason = "" and not DKS_HasPaint(node, reference.color) then reason = "synchronous extension load did not converge"
+        if reason = "" and node.callFunc("getErrors").Count() <> 0 then reason = "synchronous extension produced errors"
         node.json = "invalid"
         if reason = "" and node.error = invalid then reason = "missing invalid JSON error"
         if reason = "" and node.callFunc("getStats").records <> 0 then reason = "invalid load left stale nodes"
@@ -110,6 +157,16 @@ sub DKS_ViewCheck()
     end try
     if reason = "" then print "DKTEST|PASS|view" else print "DKTEST|FAIL|view|" + reason
 end sub
+
+function DKS_HasPaint(node as object, color as dynamic) as boolean
+    if node.subtype() = "Rectangle"
+        if node.width > 0 and node.height > 0 and node.opacity > 0 and node.color = color then return true
+    end if
+    for each child in node.getChildren(-1, 0)
+        if DKS_HasPaint(child, color) then return true
+    end for
+    return false
+end function
 
 function DKS_OneLine(s as dynamic) as string
     if type(s) <> "roString" and type(s) <> "String" then return "?"

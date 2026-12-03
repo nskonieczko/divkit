@@ -52,6 +52,10 @@ card and appear on the observable `error` field. Runtime errors are also availab
 | --- | --- |
 | `width`, `height` | Viewport pixels. Defaults: 1920 x 1080; independent of dp scale. |
 | `options` | Renderer configuration: scale, fonts, RTL, Audio Guide, animation/media switches; see [renderer API](src/components/divkit/render/README.md). |
+| `cardId` | Persistent card-store namespace; defaults to `card.log_id`. Set before loading a card. |
+| `globalVariables` | Typed global values, e.g. `{ count: { type: "integer", value: 1 } }`. Shared across views on the same SceneGraph screen; local declarations shadow them. |
+| `actionHandler` | Optional node implementing `handleAction(args)`; return true to override a default host service. |
+| `clipboard` output | Last text/URL copied to the channel clipboard; also available as `m.global.divkitClipboard`. Not an OS-wide clipboard. |
 | `action` output | `{ actions, path, kind }` for UI actions; `{ action, path, handled }` for dispatched view/host actions. |
 | `event` output | `{ name, path, data }` for focus, scroll, tabs, media, dialogs, etc. |
 | `error` output | `{ message }`, always notified. |
@@ -63,16 +67,30 @@ card and appear on the observable `error` field. Runtime errors are also availab
 | `handleKey({key,press})` | Forward remote keys if the host handles input itself. |
 | `getStats()`, `accessibilityTree()` | Renderer diagnostics and semantic tree. |
 | `dispose()` | Stop timers/media, detach extensions, remove nodes, and release card scopes. Call before permanently removing a view. |
+| `completeHostAction({id,status,body?,error?})` | Finish an overridden asynchronous download/submit or extension-JSON request. |
 
 Methods above are invoked through SceneGraph `callFunc`. `execAction` / `setVariableValue`
 return false if no card is loaded; value-validation errors are reported separately through
 `error` / `getErrors`, not by their return value.
 
-Host-owned actions (`download`, `submit`, clipboard, haptic, custom URLs/actions, cursor
-position) are emitted with `handled: false`. **The embedding channel must implement them**,
-including networking in a Task, download callbacks/patch application, submission scope,
-and any platform-specific behavior. Do not execute arbitrary remote URLs as channel code.
-Network response JSON can be passed back to `applyPatch`.
+`download` and `submit` have default HTTP(S) implementations running in a SceneGraph Task,
+not on the render thread. Downloads apply patches before success callbacks. Submissions
+serialize the target's visible typed variables as JSON, respect methods and headers, and
+reject GET/HEAD bodies. HTTP, timeout, parse and patch failures report errors and execute
+failure callbacks. Requests are cancelled on disposal or card replacement.
+
+Remote Lottie JSON uses the same Task transport and cancellation lifecycle. An
+`actionHandler` can override these services. It receives `{ action, path, request, id,
+callback }` for network operations (`download`, `submit`, or `load_extension_json`);
+return true and later invoke
+`callback.callFunc("completeHostAction", { id, status: 200, body: responseText })`, or supply
+an `error`. Other actions receive `{ action, path }`. Unknown/custom actions remain
+observable with `handled: false`; remote URLs are never executed as channel code.
+
+Clipboard actions publish text/URLs to the channel clipboard. Roku exposes no OS-wide
+clipboard or haptic API; haptics report an explicit unsupported error unless the host
+implements external hardware. Cursor actions set the native keyboard's insertion position
+(including positions requested before opening it); native range selection is unavailable.
 
 ### Custom divs and extensions
 
@@ -83,8 +101,10 @@ returns a SceneGraph node. Without one, custom divs render their fallback `items
 Set `extensionFactory` to a node exposing `attach({extension,node,div,path})`,
 `detach({extension,node,div,path})`, and `onAction({action,node,path})`. Bindings are
 reattached when their definition changes and detached when their element is removed.
-`extension_action` carries `extension_id` and `div_id`; extension parameters remain
-uninterpreted JSON. Built-in Android/iOS effects are not supplied automatically.
+`extension_action` carries `extension_id` and `div_id`. Custom extension parameters remain
+uninterpreted JSON. Without an external factory, bundled handlers supply size feedback,
+remote gestures, theme/image overrides, Markdown, shimmer and a bounded Lottie renderer.
+Bundled parameters are evaluated in the element's variable scope.
 
 ## Parity matrix
 
@@ -92,26 +112,26 @@ uninterpreted JSON. Built-in Android/iOS effects are not supplied automatically.
 | --- | --- |
 | JSON, templates and inheritance | Implemented, including nested divs, states, tabs, tooltips and item-builder prototypes. Not a complete schema validator. |
 | Expressions and standard functions | All 2,994 Web-platform shared expression cases pass; 64-bit integers, doubles, colors, collections, date/time, custom functions. URL validation approximates browser behavior. |
-| Variables and properties | Typed values, local scopes, property getters/setters, declaration expressions, dynamic getter dependencies, stored-value expressions. |
+| Variables and properties | Typed values, shared global controllers, local shadowing, property getters/setters, declaration expressions, dynamic getter dependencies, stored-value expressions. Global snapshots update atomically before triggers run. |
 | Variable triggers | `on_condition` / `on_variable`, action execution-time evaluation, active state/tab scopes, cycle guards. |
-| Containers and grids | Vertical/horizontal/overlap, wrap/match/fixed sizing, constraints, margins/padding, weights, alignment, grid spans. `layout_provider` feedback is not implemented. |
-| Text | Fonts, wrapping, ellipsis, ranges and inline decorations. Letter spacing is missing. Underline, strike-through, range backgrounds and inline images only work on a single line. Gradient/shadow approximations. |
-| Image / GIF image | Poster loading, placeholders/previews, scaling and tinting. GIF shows the first frame; format/codec support depends on Roku OS/hardware. |
+| Containers and grids | Vertical/horizontal/overlap, wrap/match/fixed sizing, constraints, margins/padding, weights, alignment, grid spans. `layout_provider` publishes rounded logical dimensions into the nearest integer-variable scope, with bounded recursive-layout diagnostics. |
+| Text | Measured multiline ranges, per-line underline/strike/backgrounds, spacing, inline images, styled ellipsis and linked-run focus. Full Unicode segmentation/bidi and advanced typography are incomplete; gradient/shadow effects are approximate. Fonts/shaping need device verification. |
+| Image / GIF image | Poster loading, placeholders/previews, scaling and tinting. GIF87a/89a decoding runs in a bounded Task: 12-bit LZW, interlace, transparency, disposal, loops and composited PNG playback. Packaged/HTTP input, cancellation and frame cleanup are covered; configurable `gifLimits` bound resource use. Hardware timing/memory still need device verification. |
 | Separator | Solid/gradient decoration and sizing. |
-| Gallery / pager | D-pad scrolling, focus, selection, programmatic navigation. RTL scrolling is not mirrored; infinite paging does not wrap visually; page transformations are missing. |
+| Gallery / pager | D-pad scrolling/focus/selection, programmatic navigation, mirrored RTL scrolling, visual infinite-page wrapping and page transformations. |
 | Tabs / state | Selection, nested state paths, scoped triggers/actions, retained renderer nodes. |
-| Indicator | Pager position and supported styles; animated indicator transitions are missing. |
+| Indicator | Pager position, supported styles and interpolated indicator transitions. |
 | Slider / switch | Remote interaction and scoped variable binding. No touch input. |
-| Input / select | Keyboard/list dialogs instead of inline editing. Cursor-position action is host-owned. |
-| Video | SceneGraph Video, sources/previews, start/pause, elapsed binding and event actions. Video scale is not mapped. DRM, codec behavior and live playback require device testing. |
+| Input / select | Keyboard/list dialogs instead of inline editing. Absolute caret actions update the native TextEditBox; Roku does not expose range selection. |
+| Video | SceneGraph Video, sources/previews, start/pause, elapsed binding, event actions and resolution-aware fit/fill/crop geometry. DRM, codec behavior and live playback require device testing. |
 | Custom | Host factory with fallback children. |
 | Backgrounds / borders / transforms | Solid/linear gradients, rounded masks, strokes, alpha and transforms. Angled/radial gradients and nine-patch backgrounds are approximate. Clipping is rectangular; shadow blur is fixed. |
-| Actions | Typed precedence, enabled checks, URL actions, scoped variable/collection mutations, state, storage, timer and animator actions. View-level actions are routed to renderer; host actions require implementation as described above. |
+| Actions | Typed precedence, enabled checks, URL actions, scoped variable/collection mutations, state, storage, timer and animator actions. Default Task-based download/submit, channel clipboard and keyboard caret services; optional host overrides as described above. |
 | Patches | Target replacement/removal, multiple replacement siblings, partial or transactional application, template envelope and completion/failure actions. |
-| Timers / animators | Deterministic elapsed-time advancement, timer controls/actions, number/color variable animation, delays, repeats and directions. Cubic easing implemented; ease/spring curves approximate Web lookup tables. |
-| Transitions | SceneGraph-based in/out/change transitions; not pixel-equivalent to other clients. Animation target resolution needs device verification. |
-| Stored values | Typed, scoped, lifetime-aware in-memory card store. Durable/global cross-channel persistence is **not** provided; applications can supply a store through the core runtime host API. |
-| Extensions | Host lifecycle and action hooks. No bundled platform-specific extension implementations. |
+| Timers / animators | Deterministic elapsed-time advancement, timer controls/actions, number/color variable animation, delays, repeats and directions. Ease/spring use all 200 samples from each Web lookup table; the undefined final reference interval is clamped instead of producing NaN. |
+| Transitions | Sampled in/out/change transitions, bounds interpolation with text reflow/clipping, interruption and zero-size handling. Not proven pixel-equivalent; frame pacing and complex-subtree performance need device verification. |
+| Stored values | SDK defaults to flushed Roku registry storage, with shared global keys, isolated card IDs, case-sensitive names, typed JSON and wall-clock expiry across reloads. Global means any card in the channel, not unrestricted cross-channel access. The pure runtime defaults to a deterministic in-memory store or accepts host `get`/`set` adapters. |
+| Extensions | Bundled scoped size-provider, remote gestures, theme/image overrides, Markdown, shimmer and Lottie; external lifecycle/action overrides. Markdown is a bounded dialect without HTML or italic fonts. Lottie supports shape/solid/image layers, affine transforms/parenting, paths/morphing/keyframes/easing, fills/strokes, nested precompositions (up to eight levels), repeats and playback actions; inline, packaged or remote JSON. Masks/mattes, 3D, modifiers, text, cross-group styling and antialiasing are not implemented. Rive needs a binary runtime; alpha-masked shine is unsupported. Unsupported features report diagnostics rather than fake playback. |
 | Focus / accessibility | Spatial D-pad navigation, focus actions/styles, semantics tree and optional Audio Guide. Not an accessibility certification. |
 
 All div types have a renderer; this does **not** mean every property, gesture, effect,
@@ -125,10 +145,11 @@ and the resolved-card render smoke suite. `npm run build` additionally packages 
 
 | Suite | Coverage |
 | --- | --- |
-| `npm run test:unit` | 205 Rooibos tests: utilities, parser/functions, templates/runtime, layout, renderer. |
+| `npm run test:unit` | 341 Rooibos tests: utilities, parser/functions, templates/runtime, layout, renderer, platform services, bundled extensions and GIF decoding. |
 | `npm run test:expressions` | 2,994 cases tagged `web` in `test_data/expression_test_data`. |
 | `npm run test:integration` | 325 cases tagged `web` in `test_data/integration_test_data`; typed values and exact error lists. Also rejects missing or duplicate case output. iOS/Android-only expectations are not claimed. |
 | `npm run test:render` | 1,052 shared sample/snapshot cards after template/expression resolution, plus three component/sample checks. Bounds, no crashes, rerender/node reuse and D-pad navigation; no pixel assertions. Runs bounded simulations to limit emulator heap use. |
+| `npm run test:network` | Eight real asynchronous SDK checks: HTTP patch download, typed/scoped JSON submission with headers, painted remote Lottie, packaged/HTTP GIF decoding into PNGs, frame cleanup and action/asset/media failure diagnostics. Terminal media events are checked for duplicates. |
 
 All checked-in known-failure lists are empty. They exist to document future upstream
 incompatibilities, not to turn skipped behavior into a parity claim.

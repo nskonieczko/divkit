@@ -7,6 +7,7 @@ Nodes are reused across renders by `__path` (falls back to `<parent path>/<index
 ## Script dependencies (in this order, all in one component scope)
 
 ```
+pkg:/source/divkit/util/DKEasing.bs
 pkg:/source/divkit/layout/DKLCommon.bs
 pkg:/source/divkit/layout/DKLContext.bs
 pkg:/source/divkit/layout/DKLFocus.bs
@@ -79,17 +80,31 @@ host.getVariable(name as string) as dynamic          ' current values for slider
 host.setScopedVariable(name as string, value as dynamic, path as string)
 host.getScopedVariable(name as string, path as string) as dynamic
     ' Optional scoped variants take precedence over setVariable/getVariable.
-host.onViewEvent(name as string, path as string, data as dynamic)
+host.onViewEvent(name as string, path as string, data as dynamic) as dynamic
     ' focus, scroll, gallery_item / pager_item / tabs_item, tab_selected, tooltip_shown,
     ' tooltip_hidden, dialog_open, dialog_close, image_loaded, image_failed, video_state
+    ' If the host publishes the event, return its target node to avoid notifying that
+    ' same node twice. A distinct renderer eventNode still receives its notification.
 host.createCustom(div as object, width, height) as object   ' roSGNode or invalid (renders `items`)
 host.updateCustom(node as object, div as object, width, height)
 host.resolveDiv(div as object, path as string) as object    ' resolves raw tooltip divs on show
 host.onExtension(kind as string, extension as object, node as object, div as object, path as string)
     ' attach/detach lifecycle for enabled extensions; implementation belongs to the host.
+host.prepareDiv(tree as object) as object
+    ' Optional pre-layout transformation; r.tree retains the untransformed tree.
+host.syncRecord(record as object)
+host.detachRecord(record as object)
+host.flushExtensions()
+    ' Per-render synchronization, cleanup, and post-layout feedback.
+host.onExtensionKey(key as string, press as boolean) as boolean
+    ' Return true to consume a remote key before focus/navigation handling.
 ```
 
 Without `setVariable` the renderer stores values in `r.variables` and re-renders itself.
+The public `DivKitView` installs the runtime, bundled-extension and platform-service adapters;
+the low-level renderer does not execute actions or supply those services by itself. Feedback
+adapters must bound repeated layout passes and must not feed pixel dimensions into logical
+variables without converting by `options.scale`.
 
 ## `DKRenderer` component
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKSmokeHost" extends="Node">
+    <interface>
+        <field id="request" type="assocarray" />
+        <field id="status" type="integer" value="200" />
+        <field id="body" type="string" value="" />
+        <field id="defer" type="boolean" value="false" />
+        <function name="handleAction" />
+    </interface>
+    <script type="text/brightscript" uri="DKSmokeHost.bs" />
+</component>

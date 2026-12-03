@@ -1555,11 +1555,12 @@ end function
 function DKL_LayoutText(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
     div = node.div
     style = DKL_TextStyle(ctx, div)
-    style.fontSize = DKL_MaxRangeFontSize(ctx, div, style.fontSize)
+    measured = DKL_BoolField(ctx, "richTextMeasurement", false)
+    if not measured then style.fontSize = DKL_MaxRangeFontSize(ctx, div, style.fontSize)
     maxW = cw
     if maxW < 0 then maxW = lw
     images = DKL_Arr(DKL_Get(div, "images"))
-    if style.text = "" and images.Count() > 0
+    if style.text = "" and images.Count() > 0 and not measured
         iw = 0.0
         ih = 0.0
         for each img in images
@@ -1576,6 +1577,7 @@ function DKL_LayoutText(node as object, ctx as object, cw as dynamic, ch as dyna
     lineH = style.lineHeight
     if lineH <= 0 then lineH = style.fontSize * 1.25
     node.baseline = (lineH - style.fontSize) / 2.0 + style.fontSize * 0.8
+    if DKL_IsNumber(r.baseline) then node.baseline = r.baseline
     return { w: r.width, h: r.height }
 end function
 

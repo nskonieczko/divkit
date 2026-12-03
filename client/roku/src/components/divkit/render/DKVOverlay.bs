@@ -449,6 +449,8 @@ function DKV_ViewAction(r as object, name as string, args = invalid as dynamic) 
         end if
         DKV_FocusPath(r, rec.path)
         return true
+    else if name = "set_cursor_position"
+        return DKV_SetCursor(r, rec, DKL_Get(args, "position"))
     else if name = "video"
         if rec.type <> "video" then return false
         DKV_VideoControl(r, rec, DKL_StrField(args, "action", "start"))

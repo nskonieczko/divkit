@@ -101,6 +101,7 @@ end sub
 sub DKV_Render(r as object, tree as dynamic)
     if type(tree) <> "roAssociativeArray" then return
     r.tree = tree
+    if DKV_HasFn(r.host, "prepareDiv") then tree = r.host.prepareDiv(tree)
     r.renderCount = r.renderCount + 1
     ctx = DKV_LayoutContext(r)
     layout = DKL_Layout(tree, ctx, r.width, r.height)
@@ -114,6 +115,7 @@ sub DKV_Render(r as object, tree as dynamic)
     DKV_RefreshTooltips(r)
     DKV_RebuildFocus(r)
     DKV_UpdateVisibility(r)
+    if DKV_HasFn(r.host, "flushExtensions") then r.host.flushExtensions()
 end sub
 
 ' Re-renders the current tree (e.g. after an image loaded or UI state changed).
@@ -143,6 +145,7 @@ function DKV_LayoutContext(r as object) as object
         imageSizes: r.imageSizes
         state: r.ui
         measureText: DKV_MeasureText
+        richTextMeasurement: true
     })
     ctx.dkvLabel = r.measureLabel
     ctx.dkvFonts = r.options.fonts
@@ -180,11 +183,12 @@ function DKV_SyncNode(r as object, ln as object, parentKids as object, parentPat
     DKV_ApplyDecorations(r, rec)
     DKV_UpdateContent(r, rec, pass)
     DKV_SyncExtensions(r, rec)
+    if DKV_HasFn(r.host, "syncRecord") then r.host.syncRecord(rec)
 
     if r.options.animations and r.renderCount > 1
         if isNew
             DKV_RunTransitionIn(r, rec)
-        else if old.x <> rec.x or old.y <> rec.y
+        else if old.x <> rec.x or old.y <> rec.y or old.w <> rec.w or old.h <> rec.h
             DKV_RunTransitionChange(r, rec, old)
         end if
     end if
@@ -225,6 +229,7 @@ function DKV_NewRecord(r as object, ln as object) as object
 end function
 
 sub DKV_DestroyRecord(r as object, rec as object)
+    if DKV_HasFn(r.host, "detachRecord") then r.host.detachRecord(rec)
     DKV_DetachExtensions(r, rec)
     DKV_StopRecordMedia(rec)
     g = rec.group
@@ -255,6 +260,7 @@ sub DKV_DetachExtensions(r as object, rec as object)
 end sub
 
 sub DKV_StopRecordMedia(rec as object)
+    DKV_StopGif(rec)
     if rec.ext <> invalid and rec.ext.video <> invalid then rec.ext.video.control = "stop"
 end sub
 
@@ -462,7 +468,11 @@ end function
 
 ' UI events that are not actions: pager/tab selection, focus changes, scroll.
 sub DKV_ViewEvent(r as object, name as string, path as string, data as dynamic)
-    if r.host <> invalid and DKV_HasFn(r.host, "onViewEvent") then r.host.onViewEvent(name, path, data)
+    publishedTo = invalid
+    if r.host <> invalid and DKV_HasFn(r.host, "onViewEvent") then publishedTo = r.host.onViewEvent(name, path, data)
+    if type(publishedTo) = "roSGNode" and r.eventNode <> invalid
+        if publishedTo.isSameNode(r.eventNode) then return
+    end if
     DKV_Emit(r, { type: "view", name: name, path: path, data: data })
 end sub
 

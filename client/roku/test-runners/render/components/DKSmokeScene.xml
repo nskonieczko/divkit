@@ -5,6 +5,7 @@
     </interface>
     <script type="text/brightscript" uri="pkg:/source/divkit/util/DKNumber.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/util/DKMath.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKEasing.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/util/DKJson.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEParser.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEEval.bs" />
@@ -21,6 +22,8 @@
     <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKRuntime.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKActions.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKTime.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKGlobals.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKHostActions.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLCommon.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLContext.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLFocus.bs" />

@@ -9,6 +9,10 @@
         <field id="patch" type="assocarray" onChange="onPatchChanged" />
         <field id="customFactory" type="node" />
         <field id="extensionFactory" type="node" />
+        <field id="cardId" type="string" />
+        <field id="actionHandler" type="node" />
+        <field id="clipboard" type="string" alwaysNotify="true" />
+        <field id="globalVariables" type="assocarray" onChange="onGlobalVariablesChanged" />
         <field id="action" type="assocarray" alwaysNotify="true" />
         <field id="error" type="assocarray" alwaysNotify="true" />
         <field id="event" type="assocarray" alwaysNotify="true" />
@@ -21,10 +25,12 @@
         <function name="getErrors" />
         <function name="accessibilityTree" />
         <function name="dispose" />
+        <function name="completeHostAction" />
     </interface>
     <script type="text/brightscript" uri="pkg:/source/divkit/DKVersion.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/util/DKNumber.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/util/DKMath.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKEasing.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/util/DKJson.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEParser.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEEval.bs" />
@@ -41,6 +47,8 @@
     <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKRuntime.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKActions.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKTime.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKHostActions.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKGlobals.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLCommon.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLContext.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLFocus.bs" />
@@ -54,5 +62,9 @@
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVFocus.bs" />
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVAnim.bs" />
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVOverlay.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKXMarkdown.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKXLottie.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKXLottieAssets.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKXBundled.bs" />
     <script type="text/brightscript" uri="DivKitView.bs" />
 </component>

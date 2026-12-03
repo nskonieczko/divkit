@@ -1,0 +1,7 @@
+function handleAction(args as object) as boolean
+    if args.action.type <> "download" and args.action.type <> "submit" and args.action.type <> "load_extension_json" then return false
+    m.top.request = args.request
+    if m.top.defer then return true
+    args.callback.callFunc("completeHostAction", { id: args.id, status: m.top.status, body: m.top.body })
+    return true
+end function

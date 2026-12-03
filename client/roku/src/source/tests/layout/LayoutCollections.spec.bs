@@ -139,8 +139,8 @@ namespace tests
             n = DKL_Layout(DKLT_Container([pager, ind]), DKLT_Ctx(), 1000, 800)
             c = n.children[1]
             m.assertEqual(c.indicator.count, 3)
-            m.assertEqual(c.w, 43.0)
-            m.assertEqual(c.h, 13.0)
+            m.assertTrue(Abs(c.w - 43) < 0.00001)
+            m.assertTrue(Abs(c.h - 13) < 0.00001)
         end function
 
         @describe("inputs")

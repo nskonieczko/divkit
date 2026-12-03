@@ -19,6 +19,7 @@ src/
   components/
     divkit/
       DivKitView.xml/.bs        public component
+      host/                     asynchronous network/media Tasks
       render/                   SceneGraph renderers per div type                         (DKV_*)
     sample/                     sample channel scene
 scripts/                        build + headless test runners (brs-node)
@@ -27,8 +28,8 @@ tests/                          known-failure lists for shared test_data suites
 
 ## Conventions
 
-* All global functions are prefixed by module: `DK_` (util), `DKE_` (expressions),
-  `DKR_` (runtime), `DKL_` (layout), `DKV_` (view/render). No other global names.
+* Global functions use module prefixes: `DK_` (util), `DKE_` (expressions),
+  `DKR_` (runtime), `DKL_` (layout), `DKV*` (view/render), `DKX*` (bundled extensions).
 * Pure modules never use `m` globals; state is passed explicitly in AA objects.
 * User-data dictionaries must be case-sensitive: create with `DK_Dict()` which calls
   `SetModeCaseSensitive()`.
@@ -85,9 +86,38 @@ triggers / timers / animators, and returns a card object that can
   view-level actions (focus, scroll, video, tooltip, animator, state transitions) through
   `host.viewAction(action, path)`.
 
+The SDK supplies `host.store` using `DKR_CreatePersistentStore(cardId)`, backed by a flushed
+`roRegistrySection`. Expiry uses wall-clock time, not the card's elapsed timer. Global keys
+are shared across cards in the channel; card keys include the host-selected card ID. Pure
+cards keep an in-memory default and may receive a custom `get`/`set` adapter.
+
+`DKR_CreateGlobalVariables(definitions)` creates a controller that can be shared by pure
+cards. Snapshots are validated and imported atomically before subscribers run. Local
+declarations shadow shared variables; destroying a card unregisters it. `DivKitView`
+bridges these controllers through typed `m.global.divkitVariables` snapshots.
+
+Network preparation/serialization and callback execution are pure runtime functions.
+Only `DKNetworkTask` owns `roUrlTransfer`; render-thread code never performs blocking HTTP.
+The component tracks requests by monotonic IDs, detaches/stops Tasks on disposal, and
+rejects late completions. A host may override transport through `actionHandler`, then
+complete the retained ID through `completeHostAction`. Downloads validate/apply patches
+before resolving callbacks in the current scope, including scopes recreated by the patch.
+
 ## Renderer (`components/divkit/render` + `source/divkit/layout`)
 
 Takes the resolved tree and produces SceneGraph nodes. Layout is computed by the pure
 `DKL_` engine (measure/arrange with wrap_content / match_parent / fixed / weights,
 margins, paddings, alignment, aspect, constraints), then nodes are created/reused by
 `__path` so focus, scroll offsets, and running animations survive re-renders.
+
+The renderer supplies measured rich-text flow to layout through its measurement callback.
+Pure layout retains an approximate fallback for hosts without fonts. The SDK performs
+bounded convergence passes for `layout_provider` and bundled size feedback, converting
+pixel dimensions back to logical units. External updates reset extension feedback guards;
+feedback mutations themselves do not reset those guards.
+
+Bundled extensions have preparation, record-sync, post-layout flush, key, tick, action and
+detach hooks. An external `extensionFactory` overrides bundled handling. Remote extension
+JSON uses the same cancellable Task bridge and can complete synchronously through an
+override; render convergence accounts for resource revisions without reentrant rendering.
+See the README's parity matrix for format/effect limitations.

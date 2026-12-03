@@ -14,6 +14,7 @@ function DKL_NewContext(options = invalid as dynamic) as object
         fontScale: 1.0
         rtl: false
         measureText: DKL_EstimateText
+        richTextMeasurement: false
         imageSizes: {}
         state: {}
         pagerCounts: {}
@@ -52,6 +53,7 @@ function DKL_TextStyle(ctx as object, div as object, textKey = "text" as string)
     lineHeight = 0.0
     if DKL_IsNumber(lh) then lineHeight = DKL_ToPx(ctx, lh, unit)
     return {
+        sourceDiv: div
         text: DKL_StrField(div, textKey, "")
         fontSize: fontSize
         fontWeight: DKL_FontWeight(div)
