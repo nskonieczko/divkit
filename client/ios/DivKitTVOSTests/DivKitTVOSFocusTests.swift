@@ -6,7 +6,7 @@ import XCTest
 
 final class DivKitTVOSFocusTests: XCTestCase {
   private var window: UIWindow!
-  private var hostController: FocusHostViewController!
+  private var hostController: TVFocusHostViewController!
   private var divView: DivView!
   private var handledURLs: [URL] = []
 
@@ -19,7 +19,7 @@ final class DivKitTVOSFocusTests: XCTestCase {
       }
     )
     divView = DivView(divKitComponents: components)
-    hostController = FocusHostViewController(divView: divView)
+    hostController = TVFocusHostViewController(divView: divView)
     window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
     window.rootViewController = hostController
     window.makeKeyAndVisible()
@@ -172,44 +172,6 @@ final class DivKitTVOSFocusTests: XCTestCase {
       ]],
     ],
   ]
-}
-
-private final class FocusHostViewController: UIViewController {
-  let divView: DivView
-  weak var preferredFocusTarget: UIView?
-
-  init(divView: DivView) {
-    self.divView = divView
-    super.init(nibName: nil, bundle: nil)
-  }
-
-  @available(*, unavailable)
-  required init?(coder _: NSCoder) { fatalError() }
-
-  override func viewDidLoad() {
-    super.viewDidLoad()
-    view.addSubview(divView)
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    divView.frame = view.bounds
-  }
-
-  override var preferredFocusEnvironments: [UIFocusEnvironment] {
-    preferredFocusTarget.map { [$0] } ?? super.preferredFocusEnvironments
-  }
-}
-
-private final class TestPress: UIPress {
-  private let pressType: UIPress.PressType
-
-  init(type: UIPress.PressType) {
-    pressType = type
-    super.init()
-  }
-
-  override var type: UIPress.PressType { pressType }
 }
 
 extension UIView {

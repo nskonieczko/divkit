@@ -418,6 +418,10 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
   #if os(tvOS)
   private var isSelectPressActive = false
   private var didLongPressDuringSelect = false
+  /// The single Select press waiting to see whether a second press makes it a double tap.
+  private var pendingSelectAction: DispatchWorkItem?
+  /// Whether the focus appearance is applied, i.e. the focus engine last focused this view.
+  private var hasFocusAppearance = false
   private var focusShadowView: UIView? {
     didSet {
       guard oldValue !== focusShadowView else { return }
@@ -927,10 +931,12 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     updateContentBackgroundColor(animated: animated)
   }
 
-  private func applyActionAnimation(state: HighlightState) {
+  private func applyActionAnimation(state: HighlightState, completion: Action? = nil) {
     let animated = true
     guard let actionAnimation = model.actionAnimation(for: state) else {
-      return updateContentAlpha(animated: animated)
+      updateContentAlpha(animated: animated)
+      completion?()
+      return
     }
 
     pendingAnimationWorkItem?.cancel()
@@ -938,6 +944,7 @@ private final class DecoratingView: UIControl, BlockViewProtocol, VisibleBoundsT
     let startAnimation = DispatchWorkItem { [weak self] in
       self?.perform(actionAnimation, animated: animated) {
         self?.animationStartTime = nil
+        completion?()
       }
       self?.animationStartTime = Date()
       self?.pendingAnimationWorkItem = nil
@@ -1104,6 +1111,8 @@ extension DecoratingView {
   static let focusedShadowOpacity: Float = 0.35
   static let focusedShadowRadius: CGFloat = 16
   static let focusedShadowOffset = CGSize(width: 0, height: 12)
+  /// The maximum interval between two Select presses that make a double tap.
+  static let doubleSelectInterval: TimeInterval = 0.3
 
   /// A decorated block is focusable when it has anything the user can trigger with the remote:
   /// tap/long-tap/double-tap actions or `focus.on_focus` / `focus.on_blur` actions.
@@ -1154,6 +1163,7 @@ extension DecoratingView {
   /// Applies the focus appearance, performs `focus.on_focus` / `focus.on_blur` and reports the
   /// change so that `focus.border` / `focus.background` are applied.
   func handleFocusChange(isFocused: Bool, coordinator: UIFocusAnimationCoordinator?) {
+    hasFocusAppearance = isFocused
     let animations: (UIFocusAnimationContext?) -> Void = { [weak self] _ in
       self?.applyFocusAppearance(isFocused: isFocused)
     }
@@ -1188,6 +1198,7 @@ extension DecoratingView {
     UIView.animate(withDuration: contentAnimationDuration) {
       self.applyFocusAppearance(isFocused: false, keepsShadow: true)
     }
+    applyActionAnimation(state: .highlighted)
     model.pressStartActions?.asArray().perform(sendingFrom: self)
   }
 
@@ -1198,8 +1209,24 @@ extension DecoratingView {
     }
     let shouldPerformActions = !didLongPressDuringSelect
     finishSelectPress()
-    if shouldPerformActions {
-      _ = performPrimaryAction()
+    guard shouldPerformActions else { return }
+    if let pendingSelectAction {
+      // A second Select press within the double-tap interval: a double tap.
+      pendingSelectAction.cancel()
+      self.pendingSelectAction = nil
+      performDoubleTapAction()
+    } else if model.doubleTapActions != nil {
+      let singleAction = DispatchWorkItem { [weak self] in
+        self?.pendingSelectAction = nil
+        self?.performPrimaryAction()
+      }
+      pendingSelectAction = singleAction
+      DispatchQueue.main.asyncAfter(
+        deadline: .now() + Self.doubleSelectInterval,
+        execute: singleAction
+      )
+    } else {
+      performPrimaryAction()
     }
   }
 
@@ -1220,13 +1247,27 @@ extension DecoratingView {
     return true
   }
 
+  /// Performs `doubletap_actions`. Called for two Select presses in quick succession.
+  @discardableResult
+  func performDoubleTapAction() -> Bool {
+    guard let actions = model?.doubleTapActions?.asArray() else { return false }
+    captureFocusIfNeeded()
+    actions.perform(sendingFrom: self)
+    return true
+  }
+
   private func finishSelectPress() {
     isSelectPressActive = false
     didLongPressDuringSelect = false
     isHighlighted = false
-    UIView.animate(withDuration: contentAnimationDuration) {
-      self.applyFocusAppearance(isFocused: self.isFocused)
+    let restoreFocusAppearance = { [weak self] in
+      guard let self else { return }
+      UIView.animate(withDuration: contentAnimationDuration) {
+        self.applyFocusAppearance(isFocused: self.hasFocusAppearance)
+      }
     }
+    // `action_animation` may animate `transform`, so the focus scale is restored after it.
+    applyActionAnimation(state: .normal, completion: restoreFocusAppearance)
     model.pressEndActions?.asArray().perform(sendingFrom: self)
   }
 
