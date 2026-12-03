@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import Foundation
 import UIKit
 import VGSL
@@ -17,6 +17,11 @@ open class GenericCollectionViewCell: UICollectionViewCell, VisibleBoundsTrackin
   }
 
   public var visibleBoundsTrackingSubviews: [VisibleBoundsTrackingView] { view.asArray() }
+
+  #if os(tvOS)
+  // Focus goes to the actionable blocks inside the cell, not to the cell itself.
+  public override var canBecomeFocused: Bool { false }
+  #endif
 
   public override func layoutSubviews() {
     super.layoutSubviews()

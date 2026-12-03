@@ -15,7 +15,7 @@ struct DivTooltipViewFactory {
     self.widcardExtensionHandlers = widcardExtensionHandlers
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
   @MainActor
   func makeView(div: Div, tooltip: DivViewId.Tooltip) async -> VisibleBoundsTrackingView {
     await makeView(div: div, tooltip: tooltip, logId: tooltip.id)

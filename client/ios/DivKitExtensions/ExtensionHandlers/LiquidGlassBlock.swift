@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CoreGraphics
 import Foundation
 import LayoutKit
@@ -8,7 +8,7 @@ import VGSL
 ///
 /// Cards use it through the `liquid_glass` extension. It is public for hosts that build LayoutKit
 /// blocks directly, without a DivKit card.
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 public final class LiquidGlassBlock: WrapperBlock, LayoutCachingDefaultImpl {
   public enum EffectStyle: String {
     case regular
@@ -73,7 +73,7 @@ public final class LiquidGlassBlock: WrapperBlock, LayoutCachingDefaultImpl {
   }
 }
 
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 extension LiquidGlassBlock: Equatable {
   public static func ==(lhs: LiquidGlassBlock, rhs: LiquidGlassBlock) -> Bool {
     lhs.child == rhs.child &&
@@ -86,7 +86,7 @@ extension LiquidGlassBlock: Equatable {
   }
 }
 
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 extension LiquidGlassBlock: CustomDebugStringConvertible {
   public var debugDescription: String {
     "LiquidGlassBlock(style: \(effectStyle), child: \(child))"

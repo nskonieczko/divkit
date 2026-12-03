@@ -82,7 +82,7 @@ extension Background: CustomDebugStringConvertible {
     case let .block(block):
       return "Block \(block.debugDescription)"
     case let .composite(bck1, bck2, coef):
-      #if os(iOS)
+      #if os(iOS) || os(tvOS)
       let defaultFrontCoef = CompositeView.defaultBlendingCoefficient
       #else // OSX
       let defaultFrontCoef: Float = 1

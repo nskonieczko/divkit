@@ -19,7 +19,7 @@ final class VisibilityActionPerformers {
         targetVisibilityPercentage: action.targetPercentage,
         limiter: action.limiter,
         action: { [weak actionSender] in
-          #if os(iOS)
+          #if os(iOS) || os(tvOS)
           guard let actionSender else { return }
           UIActionEvent(
             uiAction: action.uiAction,

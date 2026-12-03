@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import LayoutKit
 import Markdown
 import UIKit
@@ -382,7 +382,11 @@ extension NSAttributedString {
 
 extension [NSAttributedString.Key: Any] {
   fileprivate var safeFontAttribute: UIFont {
+    #if os(tvOS)
+    self[.font] as? UIFont ?? UIFont.preferredFont(forTextStyle: .body)
+    #else
     self[.font] as? UIFont ?? UIFont.systemFont(ofSize: UIFont.systemFontSize)
+    #endif
   }
 }
 #endif

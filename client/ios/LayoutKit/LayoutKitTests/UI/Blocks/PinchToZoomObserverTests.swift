@@ -1,3 +1,4 @@
+#if os(iOS)
 @testable import LayoutKit
 import UIKit
 import XCTest
@@ -508,3 +509,4 @@ private final class TestPanGestureRecognizer: UIPanGestureRecognizer {
     simulatedTranslation
   }
 }
+#endif

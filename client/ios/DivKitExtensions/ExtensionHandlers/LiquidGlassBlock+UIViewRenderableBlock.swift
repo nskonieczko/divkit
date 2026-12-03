@@ -1,9 +1,9 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import LayoutKit
 import UIKit
 import VGSL
 
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 extension LiquidGlassBlock {
   public static func makeBlockView() -> BlockView { LiquidGlassView() }
 
@@ -32,7 +32,7 @@ extension LiquidGlassBlock {
   }
 }
 
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 private final class LiquidGlassView: UIVisualEffectView, BlockViewProtocol,
   VisibleBoundsTrackingContainer {
   private struct EffectParams: Equatable {
@@ -161,7 +161,7 @@ extension UIUserInterfaceStyle {
   }
 }
 
-@available(iOS 26, *)
+@available(iOS 26, tvOS 26, *)
 extension UICornerConfiguration {
   fileprivate init(style: LiquidGlassBlock.CornerStyle) {
     switch style {

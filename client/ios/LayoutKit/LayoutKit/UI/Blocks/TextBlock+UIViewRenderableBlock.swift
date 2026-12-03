@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import Foundation
 import UIKit
 import VGSL
@@ -343,11 +343,13 @@ final class TextBlockView: UIView {
 
   override func resignFirstResponder() -> Bool {
     let result = super.resignFirstResponder()
+    #if !os(tvOS)
     NotificationCenter.default.removeObserver(
       self,
       name: UIMenuController.willHideMenuNotification,
       object: nil
     )
+    #endif
     return result
   }
 
@@ -356,9 +358,11 @@ final class TextBlockView: UIView {
   }
 
   override func copy(_: Any?) {
+    #if !os(tvOS)
     if let selection {
       UIPasteboard.general.string = selection.getSelectedText()
     }
+    #endif
 
     selection = nil
     setNeedsDisplay()
@@ -369,7 +373,9 @@ final class TextBlockView: UIView {
 
     guard let textLayout else { return }
 
+    #if !os(tvOS)
     UIMenuController.shared.hideMenu(animated: true)
+    #endif
     let textModel = TextSelection.TextModel(layout: textLayout, text: model.text)
     let point = TextSelection.Point(
       point: gesture.location(in: gesture.view),
@@ -384,6 +390,7 @@ final class TextBlockView: UIView {
   }
 
   func handleSelectionTapEnded(_: UIGestureRecognizer) {
+    #if !os(tvOS)
     guard let selectionRect = selection?.rect else {
       return
     }
@@ -394,6 +401,7 @@ final class TextBlockView: UIView {
       name: UIMenuController.willHideMenuNotification,
       object: nil
     )
+    #endif
   }
 
   func drawText(
@@ -432,8 +440,93 @@ final class TextBlockView: UIView {
     masksLayer?.update(with: runs)
   }
 
+  // Text selection relies on touch gestures and the edit menu, which tvOS lacks.
+  private static var isTextSelectionSupported: Bool {
+    #if os(tvOS)
+    false
+    #else
+    true
+    #endif
+  }
+
+  // tvOS has no pointer to tap a range with, so the text gets focus and Select performs it.
+  fileprivate static var isRangeActionFocusSupported: Bool {
+    #if os(tvOS)
+    true
+    #else
+    false
+    #endif
+  }
+
+  #if os(tvOS)
+  static let rangeActionFocusShadowRadius: CGFloat = 8
+  static let rangeActionFocusShadowOpacity: Float = 0.9
+
+  /// Range action titles and actions that a Select press on the focused text offers.
+  var rangeActionRuns: [(text: String, actions: [UserInterfaceAction])] {
+    model?.rangeActionRuns ?? []
+  }
+
+  override var canBecomeFocused: Bool {
+    model?.hasRangeActions == true
+  }
+
+  override func didUpdateFocus(
+    in context: UIFocusUpdateContext,
+    with coordinator: UIFocusAnimationCoordinator
+  ) {
+    super.didUpdateFocus(in: context, with: coordinator)
+    guard context.nextFocusedView === self || context.previouslyFocusedView === self else {
+      return
+    }
+    let isFocused = context.nextFocusedView === self
+    coordinator.addCoordinatedAnimations { [weak self] in
+      self?.applyRangeActionFocusAppearance(isFocused: isFocused)
+    }
+  }
+
+  /// A glow rather than a scale transform keeps the text frame untouched for layout.
+  func applyRangeActionFocusAppearance(isFocused: Bool) {
+    layer.shadowColor = UIColor.white.cgColor
+    layer.shadowOffset = .zero
+    layer.shadowRadius = Self.rangeActionFocusShadowRadius
+    layer.shadowOpacity = isFocused ? Self.rangeActionFocusShadowOpacity : 0
+  }
+
+  override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    guard presses.contains(where: { $0.type == .select }), model?.hasRangeActions == true else {
+      super.pressesEnded(presses, with: event)
+      return
+    }
+    performRangeActions()
+  }
+
+  /// Performs the only range action directly, or offers a choice when the text has several.
+  func performRangeActions() {
+    let runs = rangeActionRuns
+    if runs.count == 1 {
+      runs[0].actions.perform(sendingFrom: self)
+      return
+    }
+    guard runs.count > 1,
+          let presenter = window?.rootViewController?.topmostPresentedController,
+          !(presenter is UIAlertController) else {
+      return
+    }
+    let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+    for run in runs {
+      alert.addAction(UIAlertAction(title: run.text, style: .default) { [weak self] _ in
+        guard let self else { return }
+        run.actions.perform(sendingFrom: self)
+      })
+    }
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+    presenter.present(alert, animated: true)
+  }
+  #endif
+
   private func configureRecognizers() {
-    if model.canSelect {
+    if Self.isTextSelectionSupported, model.canSelect {
       let doubleTapSelectionRecognizer = UITapGestureRecognizer(
         target: self,
         action: #selector(handleSelectionDoubleTap(_:))
@@ -464,7 +557,8 @@ final class TextBlockView: UIView {
       self.hideSelectionMenuTapRecognizer = nil
     }
 
-    tapRecognizer = if model.text.hasActions || model.truncationToken?.hasActions == true {
+    // On tvOS range actions are performed by a Select press on the focused text instead.
+    tapRecognizer = if !Self.isRangeActionFocusSupported, model.hasRangeActions {
       UITapGestureRecognizer(
         target: self,
         action: #selector(handleTap(_:))
@@ -475,7 +569,9 @@ final class TextBlockView: UIView {
   }
 
   @objc private func handleHideSelectionMenuTap(_: UITapGestureRecognizer) {
+    #if !os(tvOS)
     UIMenuController.shared.hideMenu(animated: true)
+    #endif
   }
 
   @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -675,9 +771,36 @@ extension NSAttributedString {
   }
 }
 
+extension NSAttributedString {
+  /// Ranges of text that carry actions, in reading order.
+  fileprivate var actionRuns: [(text: String, actions: [UserInterfaceAction])] {
+    var runs: [(text: String, actions: [UserInterfaceAction])] = []
+    enumerateAttribute(
+      RunWithBoundsAttribute.Key,
+      in: NSRange(location: 0, length: length)
+    ) { value, range, _ in
+      guard let actions = (value as? RunWithBoundsAttribute)?.actions, !actions.isEmpty else {
+        return
+      }
+      let text = attributedSubstring(from: range).string
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      runs.append((text: text, actions: actions))
+    }
+    return runs
+  }
+}
+
 extension TextBlockView.Model {
+  fileprivate var hasRangeActions: Bool {
+    text.hasActions || truncationToken?.hasActions == true
+  }
+
   fileprivate var isUserInteractionEnabled: Bool {
-    canSelect || text.hasActions || truncationToken?.hasActions == true
+    canSelect || hasRangeActions
+  }
+
+  fileprivate var rangeActionRuns: [(text: String, actions: [UserInterfaceAction])] {
+    text.actionRuns + (truncationToken?.actionRuns ?? [])
   }
 
   func updated(with newText: NSAttributedString) -> Self {
@@ -697,4 +820,11 @@ extension TextBlockView.Model {
     )
   }
 }
+#if os(tvOS)
+extension UIViewController {
+  fileprivate var topmostPresentedController: UIViewController {
+    presentedViewController?.topmostPresentedController ?? self
+  }
+}
+#endif
 #endif

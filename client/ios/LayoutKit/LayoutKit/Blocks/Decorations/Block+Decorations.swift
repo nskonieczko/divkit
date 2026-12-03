@@ -36,7 +36,10 @@ extension Block {
     path: UIElementPath?,
     isEmpty: Bool?,
     isFocused: Bool?,
-    captureFocusOnAction: Bool?
+    captureFocusOnAction: Bool?,
+    focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    focusedAppearance: FocusedAppearance? = nil
   ) -> Block {
     let hasAlpha = alpha != nil && alpha?.isApproximatelyEqualTo(1) != true
     let anythingToApplyExceptBoundary =
@@ -57,6 +60,9 @@ extension Block {
         || isEmpty != nil
         || isFocused != nil
         || captureFocusOnAction != nil
+        || focusActions != nil
+        || blurActions != nil
+        || focusedAppearance != nil
 
     let decoratingSelf = self as? DecoratingBlock
     let selfBackgroundColor = decoratingSelf?.backgroundColor
@@ -94,7 +100,11 @@ extension Block {
         reuseId: reuseId,
         path: path,
         isFocused: isFocused,
-        captureFocusOnAction: captureFocusOnAction ?? block.captureFocusOnAction
+        captureFocusOnAction: captureFocusOnAction ?? block.captureFocusOnAction,
+        focusActions: focusActions ?? block.focusActions,
+        blurActions: blurActions ?? block.blurActions,
+        focusedAppearance: focusedAppearance?.merged(with: block.focusedAppearance)
+          ?? block.focusedAppearance
       )
     }
 
@@ -130,7 +140,10 @@ extension Block {
       reuseId: reuseId,
       path: path,
       isFocused: isFocused ?? false,
-      captureFocusOnAction: captureFocusOnAction ?? DecoratingBlock.defaultCaptureFocusOnAction
+      captureFocusOnAction: captureFocusOnAction ?? DecoratingBlock.defaultCaptureFocusOnAction,
+      focusActions: focusActions,
+      blurActions: blurActions,
+      focusedAppearance: focusedAppearance
     )
   }
 
@@ -168,7 +181,10 @@ extension Block {
     path: UIElementPath? = nil,
     isEmpty: Bool? = nil,
     isFocused: Bool? = nil,
-    captureFocusOnAction: Bool? = nil
+    captureFocusOnAction: Bool? = nil,
+    focusActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    blurActions: NonEmptyArray<UserInterfaceAction>? = nil,
+    focusedAppearance: FocusedAppearance? = nil
   ) -> Block {
     let decoratedBlock = applyDecoratingBlockProperties(
       boundary: boundary,
@@ -195,7 +211,10 @@ extension Block {
       path: path,
       isEmpty: isEmpty,
       isFocused: isFocused,
-      captureFocusOnAction: captureFocusOnAction
+      captureFocusOnAction: captureFocusOnAction,
+      focusActions: focusActions,
+      blurActions: blurActions,
+      focusedAppearance: focusedAppearance
     )
     return decoratedBlock.shaded(with: shadow)
   }

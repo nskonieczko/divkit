@@ -2,6 +2,11 @@ import CoreGraphics
 import Foundation
 import VGSL
 
+#if os(tvOS)
+// `UISwitch` is unavailable on tvOS; the drawn replacement is sized for viewing from a couch.
+let uiSwitchSize = CGSize(width: 80, height: 48)
+#endif
+
 public final class SwitchBlock: Block {
   public let widthTrait: LayoutTrait
   public let heightTrait: LayoutTrait

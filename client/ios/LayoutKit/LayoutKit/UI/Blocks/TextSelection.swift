@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -85,9 +85,11 @@ final class TextSelection {
   }
 
   func showMenu(from view: UIView) {
+    #if !os(tvOS)
     if let rect {
       UIMenuController.shared.presentMenu(from: view, in: rect)
     }
+    #endif
 
     activePointer = nil
   }

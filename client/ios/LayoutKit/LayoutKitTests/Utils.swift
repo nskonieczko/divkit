@@ -2,7 +2,7 @@ import Foundation
 import VGSL
 import XCTest
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 @testable import LayoutKit
 import UIKit
 #endif
@@ -100,7 +100,7 @@ public func XCTAssertThrowsError<T: Equatable & Error>(
   }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 extension GalleryView {
   var collectionViewForTesting: UICollectionView {
     subviews.compactMap { $0 as? UICollectionView }.first!

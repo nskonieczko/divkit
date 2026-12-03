@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -113,6 +113,11 @@ private final class TextFieldBlockView: BlockView, VisibleBoundsTrackingLeaf {
 
       switch toolbar {
       case let .default(toolbarParams):
+        #if os(tvOS)
+        // tvOS uses a full-screen system keyboard without an accessory toolbar.
+        _ = toolbarParams
+        textField.inputAccessoryView = nil
+        #else
         let keyboardToolbar = UIToolbar()
         keyboardToolbar.sizeToFit()
         keyboardToolbar.autoresizingMask = [.flexibleWidth]
@@ -143,6 +148,7 @@ private final class TextFieldBlockView: BlockView, VisibleBoundsTrackingLeaf {
         containerView.addSubview(keyboardToolbar)
 
         textField.inputAccessoryView = containerView
+        #endif
       case let .custom(block):
         let toolbarView = block.makeBlockView()
         toolbarView.frame = CGRect(origin: .zero, size: block.intrinsicSize)

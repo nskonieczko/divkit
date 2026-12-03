@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -16,7 +16,7 @@ extension BackgroundBlock {
   ) {
     let view = view as! BackgroundBlockView
     let model = BackgroundBlockView.Model(
-      background: background,
+      background: effectiveBackground,
       child: child,
       source: Variable { [weak self] in self },
       cornerRadius: cornerRadius,

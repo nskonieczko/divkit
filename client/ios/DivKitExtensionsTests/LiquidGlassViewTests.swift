@@ -13,7 +13,7 @@ import VGSL
 struct LiquidGlassViewTests {
   @Test
   func appliesEffectParamsOnFirstConfigure() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
 
     configure(view, isInteractive: true, tintColor: color("#FFFF1744"))
@@ -24,7 +24,7 @@ struct LiquidGlassViewTests {
 
   @Test
   func updatesEffectWhenTintColorChangesOnTheSameView() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
 
     configure(view, tintColor: color("#FFFF1744"))
@@ -35,7 +35,7 @@ struct LiquidGlassViewTests {
 
   @Test
   func updatesEffectWhenInteractivityChangesOnTheSameView() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
 
     configure(view, isInteractive: false)
@@ -46,7 +46,7 @@ struct LiquidGlassViewTests {
 
   @Test
   func dropsTintColorWhenItIsRemovedOnTheSameView() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
 
     configure(view, tintColor: color("#FFFF1744"))
@@ -57,7 +57,7 @@ struct LiquidGlassViewTests {
 
   @Test
   func appliesCornerStyleOnTheSameView() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
 
     configure(view, cornerStyle: .capsule(maximumRadius: 16))
@@ -67,7 +67,7 @@ struct LiquidGlassViewTests {
 
   @Test
   func restoresSystemCornersWhenCornerStyleIsRemovedOnTheSameView() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
     let systemConfiguration = cornerConfiguration(of: view)
 
@@ -81,7 +81,7 @@ struct LiquidGlassViewTests {
 
   @Test
   func appliesUserInterfaceStyle() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
 
     configure(view, userInterfaceStyle: .dark)
@@ -91,7 +91,7 @@ struct LiquidGlassViewTests {
 
   @Test
   func dropsUserInterfaceStyleWhenItIsRemovedOnTheSameView() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let view = LiquidGlassBlock.makeBlockView()
 
     configure(view, userInterfaceStyle: .light)
@@ -100,7 +100,7 @@ struct LiquidGlassViewTests {
     #expect(view.overrideUserInterfaceStyle == .unspecified)
   }
 
-  @available(iOS 26, *)
+  @available(iOS 26, tvOS 26, *)
   private func configure(
     _ view: BlockView,
     isInteractive: Bool? = nil,
@@ -123,12 +123,12 @@ struct LiquidGlassViewTests {
     )
   }
 
-  @available(iOS 26, *)
+  @available(iOS 26, tvOS 26, *)
   private func glassEffect(of view: BlockView) -> UIGlassEffect? {
     (view as? UIVisualEffectView)?.effect as? UIGlassEffect
   }
 
-  @available(iOS 26, *)
+  @available(iOS 26, tvOS 26, *)
   private func cornerConfiguration(of view: BlockView) -> UICornerConfiguration? {
     (view as? UIVisualEffectView)?.cornerConfiguration
   }

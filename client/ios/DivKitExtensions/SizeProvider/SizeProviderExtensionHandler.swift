@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 @_spi(Internal) import DivKit
 import LayoutKit
 import Serialization

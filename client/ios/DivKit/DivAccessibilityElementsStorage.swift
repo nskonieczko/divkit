@@ -32,7 +32,7 @@ final class DivAccessibilityElementsStorage {
     return orderedIds
   }
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
   func getAccessibilityElements(from view: ViewType) -> [Any]? {
     let orderedIds = getOrderedIds()
 

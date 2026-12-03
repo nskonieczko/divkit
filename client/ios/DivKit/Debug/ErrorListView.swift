@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import Foundation
 import LayoutKit
 import UIKit
@@ -28,7 +28,9 @@ final class ErrorListView: UIView {
   }
 
   private func copyToPasteboard() {
+    #if !os(tvOS)
     UIPasteboard.general.string = errorString
+    #endif
   }
 }
 

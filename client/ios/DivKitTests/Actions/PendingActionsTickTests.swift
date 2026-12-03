@@ -9,7 +9,7 @@ import VGSL
 struct PendingActionsTickTests {
   private let cardId: DivCardID = "card"
 
-  #if os(iOS)
+  #if os(iOS) || os(tvOS)
   @Test(arguments: [true, false])
   func actionResolvesAfterAllProvidersRegardlessOfSubscriptionOrder(
     tooltipFirst: Bool

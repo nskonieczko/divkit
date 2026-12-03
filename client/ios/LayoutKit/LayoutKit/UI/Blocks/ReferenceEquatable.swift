@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import VGSL
 
 protocol ReferenceEquatable: Equatable {

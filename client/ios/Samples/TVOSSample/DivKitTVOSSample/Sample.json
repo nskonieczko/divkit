@@ -1,0 +1,552 @@
+{
+  "templates": {
+    "section_title": {
+      "type": "text",
+      "font_size": 36,
+      "font_weight": "bold",
+      "text_color": "#FFFFFF",
+      "margins": {
+        "top": 48,
+        "bottom": 16
+      },
+      "$text": "section_text"
+    },
+    "tile": {
+      "type": "text",
+      "width": {
+        "type": "fixed",
+        "value": 320
+      },
+      "height": {
+        "type": "fixed",
+        "value": 180
+      },
+      "font_size": 32,
+      "text_color": "#FFFFFF",
+      "text_alignment_horizontal": "center",
+      "text_alignment_vertical": "center",
+      "border": {
+        "corner_radius": 16
+      },
+      "$text": "tile_title",
+      "background": [
+        {
+          "type": "solid",
+          "$color": "tile_color"
+        }
+      ],
+      "focus": {
+        "border": {
+          "corner_radius": 16,
+          "stroke": {
+            "color": "#FFFFFF",
+            "width": 4
+          }
+        },
+        "on_focus": [
+          {
+            "log_id": "focus",
+            "typed": {
+              "type": "set_variable",
+              "variable_name": "focused",
+              "value": {
+                "type": "string",
+                "$value": "tile_title"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "control_label": {
+      "type": "text",
+      "font_size": 28,
+      "text_color": "#CCCCCC",
+      "margins": {
+        "top": 24,
+        "bottom": 8
+      },
+      "$text": "label_text"
+    }
+  },
+  "card": {
+    "log_id": "tvos_sample",
+    "variables": [
+      {
+        "type": "string",
+        "name": "focused",
+        "value": "none"
+      },
+      {
+        "type": "string",
+        "name": "selected",
+        "value": "none"
+      },
+      {
+        "type": "integer",
+        "name": "volume",
+        "value": 50
+      },
+      {
+        "type": "string",
+        "name": "quality",
+        "value": "auto"
+      },
+      {
+        "type": "boolean",
+        "name": "subtitles",
+        "value": false
+      },
+      {
+        "type": "string",
+        "name": "query",
+        "value": ""
+      }
+    ],
+    "states": [
+      {
+        "state_id": 0,
+        "div": {
+          "type": "gallery",
+          "orientation": "vertical",
+          "width": {
+            "type": "match_parent"
+          },
+          "height": {
+            "type": "match_parent"
+          },
+          "paddings": {
+            "left": 96,
+            "right": 96,
+            "top": 64,
+            "bottom": 64
+          },
+          "background": [
+            {
+              "type": "solid",
+              "color": "#101418"
+            }
+          ],
+          "items": [
+            {
+              "type": "text",
+              "text": "DivKit on Apple TV",
+              "font_size": 56,
+              "font_weight": "bold",
+              "text_color": "#FFFFFF"
+            },
+            {
+              "type": "text",
+              "text": "Swipe or use the arrows to move the focus, press Select to activate.",
+              "font_size": 28,
+              "text_color": "#AAAAAA",
+              "ranges": [
+                {
+                  "start": 49,
+                  "end": 55,
+                  "text_color": "#FFFFFF",
+                  "underline": "single",
+                  "actions": [
+                    {
+                      "log_id": "select_inline",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "Inline text action"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "margins": {
+                "top": 8
+              }
+            },
+            {
+              "type": "section_title",
+              "section_text": "Focusable tiles"
+            },
+            {
+              "type": "gallery",
+              "orientation": "horizontal",
+              "item_spacing": 40,
+              "paddings": {
+                "top": 24,
+                "bottom": 24,
+                "left": 24,
+                "right": 24
+              },
+              "items": [
+                {
+                  "type": "tile",
+                  "tile_title": "Movies",
+                  "tile_color": "#3F51B5",
+                  "id": "tile_0",
+                  "actions": [
+                    {
+                      "log_id": "select_0",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "Movies"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "tile",
+                  "tile_title": "Series",
+                  "tile_color": "#009688",
+                  "id": "tile_1",
+                  "actions": [
+                    {
+                      "log_id": "select_1",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "Series"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "tile",
+                  "tile_title": "Sports",
+                  "tile_color": "#E91E63",
+                  "id": "tile_2",
+                  "actions": [
+                    {
+                      "log_id": "select_2",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "Sports"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "tile",
+                  "tile_title": "News",
+                  "tile_color": "#FF9800",
+                  "id": "tile_3",
+                  "actions": [
+                    {
+                      "log_id": "select_3",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "News"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "tile",
+                  "tile_title": "Music",
+                  "tile_color": "#673AB7",
+                  "id": "tile_4",
+                  "actions": [
+                    {
+                      "log_id": "select_4",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "Music"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "tile",
+                  "tile_title": "Kids",
+                  "tile_color": "#4CAF50",
+                  "id": "tile_5",
+                  "actions": [
+                    {
+                      "log_id": "select_5",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "Kids"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "margins": {
+                "left": -24,
+                "right": -24
+              }
+            },
+            {
+              "type": "text",
+              "text": "Focused: @{focused}   Selected: @{selected}",
+              "font_size": 28,
+              "text_color": "#FFFFFF"
+            },
+            {
+              "type": "section_title",
+              "section_text": "Inputs"
+            },
+            {
+              "type": "control_label",
+              "label_text": "Volume: @{volume}"
+            },
+            {
+              "type": "slider",
+              "id": "volume_slider",
+              "width": {
+                "type": "fixed",
+                "value": 800
+              },
+              "min_value": 0,
+              "max_value": 100,
+              "thumb_value_variable": "volume",
+              "thumb_style": {
+                "type": "shape_drawable",
+                "color": "#FFFFFF",
+                "shape": {
+                  "type": "rounded_rectangle",
+                  "item_width": {
+                    "type": "fixed",
+                    "value": 32
+                  },
+                  "item_height": {
+                    "type": "fixed",
+                    "value": 32
+                  },
+                  "corner_radius": {
+                    "type": "fixed",
+                    "value": 16
+                  }
+                }
+              },
+              "track_active_style": {
+                "type": "shape_drawable",
+                "color": "#2196F3",
+                "shape": {
+                  "type": "rounded_rectangle",
+                  "item_height": {
+                    "type": "fixed",
+                    "value": 8
+                  }
+                }
+              },
+              "track_inactive_style": {
+                "type": "shape_drawable",
+                "color": "#555555",
+                "shape": {
+                  "type": "rounded_rectangle",
+                  "item_height": {
+                    "type": "fixed",
+                    "value": 8
+                  }
+                }
+              }
+            },
+            {
+              "type": "control_label",
+              "label_text": "Quality: @{quality}"
+            },
+            {
+              "type": "select",
+              "width": {
+                "type": "fixed",
+                "value": 600
+              },
+              "value_variable": "quality",
+              "hint_text": "Video quality",
+              "font_size": 28,
+              "text_color": "#FFFFFF",
+              "paddings": {
+                "left": 16,
+                "right": 16,
+                "top": 12,
+                "bottom": 12
+              },
+              "background": [
+                {
+                  "type": "solid",
+                  "color": "#333333"
+                }
+              ],
+              "border": {
+                "corner_radius": 12
+              },
+              "options": [
+                {
+                  "value": "auto",
+                  "text": "Auto"
+                },
+                {
+                  "value": "1080p",
+                  "text": "1080p"
+                },
+                {
+                  "value": "4k",
+                  "text": "4K HDR"
+                }
+              ]
+            },
+            {
+              "type": "control_label",
+              "label_text": "Subtitles: @{subtitles ? 'On' : 'Off'}"
+            },
+            {
+              "type": "switch",
+              "is_on_variable": "subtitles",
+              "on_color": "#4CAF50",
+              "width": {
+                "type": "wrap_content"
+              }
+            },
+            {
+              "type": "control_label",
+              "label_text": "Search"
+            },
+            {
+              "type": "input",
+              "width": {
+                "type": "fixed",
+                "value": 800
+              },
+              "text_variable": "query",
+              "hint_text": "Type with the on-screen keyboard",
+              "font_size": 28,
+              "text_color": "#FFFFFF",
+              "hint_color": "#888888",
+              "paddings": {
+                "left": 16,
+                "right": 16,
+                "top": 12,
+                "bottom": 12
+              },
+              "background": [
+                {
+                  "type": "solid",
+                  "color": "#333333"
+                }
+              ],
+              "border": {
+                "corner_radius": 12
+              }
+            },
+            {
+              "type": "section_title",
+              "section_text": "State"
+            },
+            {
+              "type": "state",
+              "id": "details",
+              "states": [
+                {
+                  "state_id": "collapsed",
+                  "div": {
+                    "type": "text",
+                    "id": "details_more",
+                    "text": "Show details",
+                    "font_size": 28,
+                    "text_color": "#FFFFFF",
+                    "paddings": {
+                      "left": 24,
+                      "right": 24,
+                      "top": 12,
+                      "bottom": 12
+                    },
+                    "background": [
+                      {
+                        "type": "solid",
+                        "color": "#2196F3"
+                      }
+                    ],
+                    "border": {
+                      "corner_radius": 12
+                    },
+                    "width": {
+                      "type": "wrap_content"
+                    },
+                    "focus": {
+                      "background": [
+                        {
+                          "type": "solid",
+                          "color": "#64B5F6"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "log_id": "expand",
+                        "url": "div-action://set_state?state_id=0/details/expanded"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "state_id": "expanded",
+                  "div": {
+                    "type": "text",
+                    "id": "details_less",
+                    "text": "DivKit renders the same JSON on iOS, tvOS, Android and Web. Press Select to collapse.",
+                    "font_size": 28,
+                    "text_color": "#FFFFFF",
+                    "paddings": {
+                      "left": 24,
+                      "right": 24,
+                      "top": 12,
+                      "bottom": 12
+                    },
+                    "background": [
+                      {
+                        "type": "solid",
+                        "color": "#455A64"
+                      }
+                    ],
+                    "border": {
+                      "corner_radius": 12
+                    },
+                    "focus": {
+                      "background": [
+                        {
+                          "type": "solid",
+                          "color": "#607D8B"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "log_id": "collapse",
+                        "url": "div-action://set_state?state_id=0/details/collapsed"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

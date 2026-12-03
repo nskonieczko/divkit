@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import LayoutKit
 import UIKit
 import VGSL
@@ -51,6 +51,9 @@ public final class DivView: VisibleBoundsTrackingView {
 
   private var shouldRecalculateVisibility = true
   private var shouldTrackFocusChanges = true
+  #if os(tvOS)
+  private weak var focusRedirectTarget: UIView?
+  #endif
 
   private var blockProvider: DivBlockProvider? {
     didSet {
@@ -482,6 +485,32 @@ extension DivView: UIGestureRecognizerDelegate {
     guard let view = gestureRecognizer.view,
           let otherView = otherGestureRecognizer.view else { return false }
     return view.isDescendant(of: otherView)
+  }
+}
+#endif
+
+#if os(tvOS)
+extension DivView: FocusRedirectHost {
+  public func redirectFocus(to target: UIView) {
+    guard target.isDescendant(of: self) else { return }
+    focusRedirectTarget = target
+    setNeedsFocusUpdate()
+    updateFocusIfNeeded()
+  }
+
+  override public var preferredFocusEnvironments: [UIFocusEnvironment] {
+    focusRedirectTarget.map { [$0] } ?? super.preferredFocusEnvironments
+  }
+
+  override public func didUpdateFocus(
+    in context: UIFocusUpdateContext,
+    with coordinator: UIFocusAnimationCoordinator
+  ) {
+    super.didUpdateFocus(in: context, with: coordinator)
+    if let target = focusRedirectTarget,
+       context.nextFocusedView.map({ $0 === target || $0.isDescendant(of: target) }) == true {
+      focusRedirectTarget = nil
+    }
   }
 }
 #endif

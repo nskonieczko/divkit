@@ -1,6 +1,6 @@
 import Foundation
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 #endif
 
@@ -9,6 +9,7 @@ final class CopyToClipboardActionHandler {
     _ action: DivActionCopyToClipboard,
     context: DivActionHandlingContext
   ) {
+    // tvOS has no pasteboard, so the action is a no-op there.
     #if os(iOS)
     let pasteboard = UIPasteboard.general
     switch action.content {

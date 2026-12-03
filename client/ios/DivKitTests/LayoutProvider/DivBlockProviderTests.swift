@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 @testable @_spi(Internal) import DivKit
 import DivKitTestsSupport
 import LayoutKit

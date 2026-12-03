@@ -5,7 +5,7 @@ import LayoutKit
 import Testing
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 @Suite
 @MainActor
 struct TooltipViewLifecycleTests {

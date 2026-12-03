@@ -1,7 +1,7 @@
 import Foundation
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 public protocol RenderingDelegate: AnyObject {
   func mapView(_ view: BlockView, to id: BlockViewID)
   func tooltipAnchorViewAdded(anchorView: TooltipAnchorView)

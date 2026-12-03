@@ -1,7 +1,7 @@
 import CoreGraphics
 import VGSL
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 
 protocol BlockWithLayoutRenderingImpl {

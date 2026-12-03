@@ -1,11 +1,13 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 
 open class NoContentTouchDelaysCollectionView: UICollectionView {
   public override init(frame: CGRect, collectionViewLayout layout: UICollectionViewLayout) {
     super.init(frame: frame, collectionViewLayout: layout)
     delaysContentTouches = false
+    #if !os(tvOS)
     isExclusiveTouch = true
+    #endif
   }
 
   @available(*, unavailable)

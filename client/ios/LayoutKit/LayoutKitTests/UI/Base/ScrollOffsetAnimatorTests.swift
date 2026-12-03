@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 @testable import LayoutKit
 import UIKit
 import XCTest

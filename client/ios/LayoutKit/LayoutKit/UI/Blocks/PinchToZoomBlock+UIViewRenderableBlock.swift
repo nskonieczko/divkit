@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import UIKit
 import VGSL
 
@@ -58,6 +58,8 @@ private final class PinchToZoomView: BlockView {
   init() {
     super.init(frame: .zero)
 
+    // Pinch-to-zoom requires multi-touch, which tvOS remotes do not provide.
+    #if !os(tvOS)
     let pinchRecognizer = UIPinchGestureRecognizer(
       target: self,
       action: #selector(handlePinch(_:))
@@ -73,6 +75,7 @@ private final class PinchToZoomView: BlockView {
     panRecognizer.maximumNumberOfTouches = 2
     panRecognizer.delegate = self
     addGestureRecognizer(panRecognizer)
+    #endif
   }
 
   @available(*, unavailable)
@@ -221,6 +224,7 @@ private final class PinchToZoomView: BlockView {
     shadeView.backgroundColor = UIColor(white: 0, alpha: alpha)
   }
 
+  #if !os(tvOS)
   @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
     guard let overlayView else {
       finishZoomImmediately()
@@ -273,6 +277,7 @@ private final class PinchToZoomView: BlockView {
       break
     }
   }
+  #endif
 
   @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
     guard overlayView != nil else {
