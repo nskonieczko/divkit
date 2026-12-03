@@ -23,6 +23,8 @@ end function
 sub DKV_StopAnim(r as object, key as string)
     a = r.anims[key]
     if a = invalid then return
+    info = DKL_Get(r.animInfo, key)
+    if info <> invalid and DKL_Get(info, "bounds", false) then DKV_ClearBoundsTransition(r, info.uid)
     a.unobserveField("state")
     a.control = "stop"
     if a.getParent() <> invalid then a.getParent().removeChild(a)
@@ -76,8 +78,17 @@ sub DKV_OnAnimState(event as object)
     r = m.dkv
     if r = invalid then return
     if event.getData() <> "stopped" then return
-    anim = event.getRoSGNode()
+    DKV_FinishAnim(r, event.getRoSGNode())
+end sub
+
+sub DKV_FinishAnim(r as object, anim as object)
     key = anim.id
+    active = r.anims[key]
+    if active = invalid or not active.isSameNode(anim)
+        anim.unobserveField("state")
+        if anim.getParent() <> invalid then anim.getParent().removeChild(anim)
+        return
+    end if
     info = invalid
     if r.animInfo <> invalid then info = r.animInfo[key]
     if r.anims[key] <> invalid and r.anims[key].isSameNode(anim)
@@ -89,6 +100,10 @@ sub DKV_OnAnimState(event as object)
     if info <> invalid and info.out = true
         rec = r.uids[info.uid]
         if rec <> invalid and rec.removing then DKV_DestroyRecord(r, rec)
+    end if
+    if info <> invalid and DKL_Get(info, "bounds", false)
+        DKV_ApplyBoundsProgress(r, info.uid, 1)
+        DKV_ClearBoundsTransition(r, info.uid)
     end if
 end sub
 
@@ -124,6 +139,7 @@ function DKV_RunTransitionOut(r as object, rec as object) as boolean
 end function
 
 function DKV_RunAppearance(r as object, rec as object, tr as dynamic, isOut as boolean) as boolean
+    if DKL_Get(r, "boundsApplying", false) then return false
     items = DKV_TransitionItems(tr)
     if items.Count() = 0 then return false
     g = rec.group
@@ -202,19 +218,89 @@ function DKV_RunAppearance(r as object, rec as object, tr as dynamic, isOut as b
     return true
 end function
 
-' transition_change: animates the position change of an existing record.
+' transition_change remeasures real content while its border box changes; text/children
+' reflow at every size instead of stretching a rasterized final layout.
 sub DKV_RunTransitionChange(r as object, rec as object, old as object)
+    if DKL_Get(r, "boundsApplying", false) then return
     tr = DKL_Get(rec.div, "transition_change")
     for each it in DKV_TransitionItems(tr)
         if DKL_StrField(it, "type") = "change_bounds"
             dur = DKL_NumField(it, "duration", 200) / 1000.0
             delay = DKL_NumField(it, "start_delay", 0) / 1000.0
+            if old.w <> rec.w or old.h <> rec.h
+                DKV_StartBoundsTransition(r, rec, old, dur, delay, DKV_Easing(DKL_Get(it, "interpolator", "ease_in_out")))
+                return
+            end if
             target = rec.group.translation
             fromV = [target[0] + old.x - rec.x, target[1] + old.y - rec.y]
             DKV_StartAnim(r, rec.uid + ":chg", rec.group, "translation", fromV, target, dur, delay, DKV_Easing(DKL_Get(it, "interpolator", "ease_in_out")), invalid)
             return
         end if
     end for
+end sub
+
+sub DKV_StartBoundsTransition(r as object, rec as object, old as object, duration as dynamic, delay as dynamic, easing as string)
+    key = rec.uid + ":chg"
+    DKV_StopAnim(r, key)
+    if duration <= 0 and delay <= 0 then return
+    if r.boundsTransitions = invalid then r.boundsTransitions = DKV_Dict()
+    driver = DKV_NewNode("Group", { id: rec.uid + "_bounds", opacity: 0.0, visible: false })
+    r.root.appendChild(driver)
+    r.boundsTransitions[rec.uid] = {
+        driver: driver
+        div: rec.div
+        renderCount: r.renderCount
+        from: { x: old.x, y: old.y, w: old.w, h: old.h }
+        target: { x: rec.x, y: rec.y, w: rec.w, h: rec.h }
+    }
+    if r.eventNode <> invalid then driver.observeField("opacity", "DKV_OnBoundsProgress")
+    DKV_ApplyBoundsProgress(r, rec.uid, 0)
+    DKV_StartAnim(r, key, driver, "opacity", 0.0, 1.0, duration, delay, easing, { bounds: true, uid: rec.uid })
+end sub
+
+sub DKV_OnBoundsProgress(event as object)
+    r = m.dkv
+    if r = invalid then return
+    node = event.getRoSGNode()
+    uid = Left(node.id, Len(node.id) - Len("_bounds"))
+    info = DKL_Get(r.boundsTransitions, uid)
+    if info <> invalid and info.driver.isSameNode(node) then DKV_ApplyBoundsProgress(r, uid, event.getData())
+end sub
+
+sub DKV_ApplyBoundsProgress(r as object, uid as string, fraction as dynamic)
+    info = DKL_Get(r.boundsTransitions, uid)
+    rec = r.uids[uid]
+    if info = invalid or rec = invalid then return
+    if info.renderCount <> r.renderCount
+        DKV_StopAnim(r, uid + ":chg")
+        DKV_ClearBoundsTransition(r, uid)
+        return
+    end if
+    progress = DKL_Clamp(fraction, 0, 1)
+    fromBounds = info.from
+    target = info.target
+    width = DKL_Max(0, fromBounds.w + (target.w - fromBounds.w) * progress)
+    height = DKL_Max(0, fromBounds.h + (target.h - fromBounds.h) * progress)
+    ctx = DKV_LayoutContext(r)
+    DKL_CollectPagers(r.tree, ctx)
+    layout = DKL_MeasureOuter(info.div, ctx, rec.path, width, height, width, height)
+    layout.x = fromBounds.x + (target.x - fromBounds.x) * progress
+    layout.y = fromBounds.y + (target.y - fromBounds.y) * progress
+    applying = DKL_Get(r, "boundsApplying", false)
+    r.boundsApplying = true
+    pass = { owner: rec.owner, seen: DKV_Dict() }
+    DKV_SyncNode(r, layout, rec.group.getParent(), rec.parentPath, pass)
+    if width <= 0 or height <= 0 then rec.group.visible = false
+    r.boundsApplying = applying
+    DKV_AfterScroll(r)
+end sub
+
+sub DKV_ClearBoundsTransition(r as object, uid as string)
+    info = DKL_Get(r.boundsTransitions, uid)
+    if info = invalid then return
+    info.driver.unobserveField("opacity")
+    if info.driver.getParent() <> invalid then info.driver.getParent().removeChild(info.driver)
+    r.boundsTransitions.Delete(uid)
 end sub
 
 ' ---------------------------------------------------------------------------------------------

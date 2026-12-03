@@ -58,7 +58,7 @@ sub DKV_UpdateScroller(r as object, rec as object, pass as object)
     end if
     st.scrollerRtl = r.options.rtl
     st.offset = DKV_ClampOffset(rec, st.offset)
-    DKV_ApplyScroll(r, rec, false)
+    DKV_ApplyScroll(r, rec, false, pass)
     if rec.type = "pager" then DKV_RefreshIndicators(r, rec)
 end sub
 
@@ -164,25 +164,26 @@ function DKV_ItemAtOffset(rec as object, offset as dynamic) as integer
     return best
 end function
 
-sub DKV_ApplyScroll(r as object, rec as object, animated as boolean)
+sub DKV_ApplyScroll(r as object, rec as object, animated as boolean, pass = invalid as dynamic)
     st = DKV_UiState(r, rec.path)
     off = DKL_Round(st.offset)
     target = [-off, 0]
     if rec.layout.scroll <> invalid and rec.layout.scroll.vertical then target = [0, -off]
+    if rec.ext.scrollObserved = true
+        rec.kids.unobserveField("translation")
+        rec.ext.scrollObserved = false
+    end if
+    if animated and r.options.animations and r.eventNode <> invalid and (rec.type = "pager" or DKV_RepeatingAncestor(r, rec) <> invalid)
+        rec.kids.id = rec.uid + "_scroll"
+        rec.kids.observeField("translation", "DKV_OnScrollPosition")
+        rec.ext.scrollObserved = true
+    end if
     if rec.type = "pager"
         rec.kids.id = rec.uid + "_scroll"
-        if rec.ext.scrollObserved = true
-            rec.kids.unobserveField("translation")
-            rec.ext.scrollObserved = false
-        end if
-        if animated and r.options.animations and r.eventNode <> invalid
-            rec.kids.observeField("translation", "DKV_OnScrollPosition")
-            rec.ext.scrollObserved = true
-        end if
         axis = 0
         if rec.layout.scroll.vertical then axis = 1
-        DKV_UpdatePageTransforms(r, rec, -rec.kids.translation[axis])
-        if not animated or not r.options.animations then DKV_UpdatePageTransforms(r, rec, off)
+        DKV_UpdatePageTransforms(r, rec, -rec.kids.translation[axis], pass)
+        if not animated or not r.options.animations then DKV_UpdatePageTransforms(r, rec, off, pass)
     end if
     DKV_AnimateField(r, rec, rec.kids, "translation", target, animated, 0.3, "scroll")
 end sub
@@ -191,25 +192,47 @@ sub DKV_OnScrollPosition(event as object)
     r = m.dkv
     if r = invalid then return
     node = event.getRoSGNode()
-    for each path in r.nodes
+    for each path in r.nodes.Keys()
         rec = r.nodes[path]
-        if rec.type = "pager" and rec.kids.isSameNode(node)
+        if rec.layout.scroll <> invalid and rec.kids.isSameNode(node)
             coordinates = event.getData()
             axis = 0
             if rec.layout.scroll.vertical then axis = 1
-            DKV_UpdatePageTransforms(r, rec, -coordinates[axis])
-            DKV_RefreshIndicators(r, rec)
+            if rec.type = "pager"
+                DKV_UpdatePageTransforms(r, rec, -coordinates[axis])
+                DKV_RefreshIndicators(r, rec)
+            end if
+            DKV_RefreshRepeatingAncestors(r, rec)
             return
         end if
     end for
+end sub
+
+function DKV_RepeatingAncestor(r as object, rec as object) as dynamic
+    if DKL_Get(rec.div, "__repeat_source") <> invalid then return invalid
+    parent = r.nodes[rec.parentPath]
+    while parent <> invalid
+        if parent.type = "pager" and DKL_Arr(DKL_Get(parent.ext, "repeatPaths")).Count() > 0 then return parent
+        parent = r.nodes[parent.parentPath]
+    end while
+    return invalid
+end function
+
+sub DKV_RefreshRepeatingAncestors(r as object, rec as object)
+    parent = DKV_RepeatingAncestor(r, rec)
+    while parent <> invalid
+        state = DKV_UiState(r, parent.path)
+        DKV_UpdatePageTransforms(r, parent, DKL_Get(state, "visualOffset", state.offset))
+        parent = DKV_RepeatingAncestor(r, parent)
+    end while
 end sub
 
 function DKV_PagePeriod(sc as object) as dynamic
     return sc.contentLength + sc.spacing
 end function
 
-' Keeps real page nodes adjacent across the seam; no duplicated interactive subtrees.
-sub DKV_UpdatePageTransforms(r as object, rec as object, offset as dynamic)
+' Keeps canonical pages adjacent across the seam, preserving logical focus targets.
+sub DKV_UpdatePageTransforms(r as object, rec as object, offset as dynamic, pass = invalid as dynamic)
     sc = rec.layout.scroll
     st = DKV_UiState(r, rec.path)
     st.visualOffset = offset
@@ -230,8 +253,11 @@ sub DKV_UpdatePageTransforms(r as object, rec as object, offset as dynamic)
             if sc.infinite and period > 0 then shift = Int((offset - anchor) / period + 0.5) * period
             distance = anchor + shift - offset
             position = i - pagePosition
-            if sc.infinite and count > 1
-                position = position - Int(position / count + 0.5) * count
+            if sc.infinite and period > 0 and count > 0
+                direction = 1
+                if sc.rtl = true then direction = -1
+                cycles = Int((offset - sc.offsets[0]) * direction / period)
+                position = position + (shift * direction / period - cycles) * count
             end if
             fraction = DKV_EaseProgress(DKL_Get(tr, "interpolator", "ease_in_out"), DKL_Min(1, Abs(position)))
             side = "previous_page_"
@@ -258,6 +284,9 @@ sub DKV_UpdatePageTransforms(r as object, rec as object, offset as dynamic)
             order.Push({ node: layer, stacking: stacking })
         end if
     end for
+    for each repeated in DKV_SyncPageRepeats(r, rec, offset, pass)
+        order.Push(repeated)
+    end for
     if overlap
         for i = 1 to order.Count() - 1
             j = i
@@ -275,6 +304,174 @@ sub DKV_UpdatePageTransforms(r as object, rec as object, offset as dynamic)
     end if
 end sub
 
+' A viewport can contain several instances of one logical page. Each visible repeat is
+' rendered normally (including asynchronous images/GIFs), but never joins logical focus.
+function DKV_SyncPageRepeats(r as object, rec as object, offset as dynamic, pass as dynamic) as object
+    sc = rec.layout.scroll
+    period = DKV_PagePeriod(sc)
+    needed = DKV_Dict()
+    order = []
+    tr = DKL_Get(rec.div, "page_transformation", {})
+    overlap = DKL_StrField(tr, "type") = "overlap"
+    reverse = DKL_BoolField(tr, "reversed_stacking_order", false)
+    progress = DKV_IndicatorPosition(r, rec)
+    if pass = invalid then pass = { owner: rec.owner, seen: DKV_Dict() }
+    if sc.infinite and period > 0 and sc.offsets.Count() > 0
+        viewport = DKV_Viewport(rec)
+        reach = Int(viewport / period) + 2
+        for i = 0 to rec.layout.children.Count() - 1
+            ln = rec.layout.children[i]
+            anchor = DKV_ItemOffset(rec, i)
+            centerShift = Int((offset - anchor) / period + 0.5) * period
+            start = ln.x
+            size = ln.w
+            if sc.vertical
+                start = ln.y
+                size = ln.h
+            end if
+            for cycle = -reach to reach
+                shift = centerShift + cycle * period
+                if cycle <> 0 and size > 0 and start + shift < offset + viewport and start + shift + size > offset
+                    path = rec.path + "/~repeat/" + i.ToStr() + "/" + cycle.ToStr()
+                    needed[path] = true
+                    copy = DKV_RepeatLayout(r, ln, path)
+                    if sc.vertical then copy.y = copy.y + shift else copy.x = copy.x + shift
+                    repeated = DKV_SyncNode(r, copy, rec.kids, rec.path, pass)
+                    DKV_CopyRepeatScroll(r, ln, copy)
+                    layer = repeated.ext.repeatOuter
+                    if layer = invalid
+                        layer = DKV_NewNode("Group", { id: repeated.uid + "_repeat" })
+                        repeated.ext.repeatOuter = layer
+                    end if
+                    parent = repeated.group.getParent()
+                    if parent = invalid or not parent.isSameNode(layer)
+                        if parent <> invalid then parent.removeChild(repeated.group)
+                        layer.appendChild(repeated.group)
+                    end if
+                    DKV_PlaceChild(rec.kids, layer, rec.kids.getChildCount())
+                    count = sc.offsets.Count()
+                    direction = 1
+                    if sc.rtl = true then direction = -1
+                    cycles = Int((offset - sc.offsets[0]) * direction / period)
+                    position = i - progress + (shift * direction / period - cycles) * count
+                    fraction = DKV_EaseProgress(DKL_Get(tr, "interpolator", "ease_in_out"), DKL_Min(1, Abs(position)))
+                    side = "previous_page_"
+                    if position > 0 then side = "next_page_"
+                    layer.opacity = 1 + (DKL_NumField(tr, side + "alpha", 1) - 1) * fraction
+                    scale = 1 + (DKL_NumField(tr, side + "scale", 1) - 1) * fraction
+                    layer.scale = [scale, scale]
+                    layer.scaleRotateCenter = [copy.x + repeated.w / 2, copy.y + repeated.h / 2]
+                    distance = anchor + shift - offset
+                    correction = 0.0
+                    if overlap and ((not reverse and position <= 0) or (reverse and position >= 0)) then correction = -distance
+                    layer.translation = [correction, 0]
+                    if sc.vertical then layer.translation = [0, correction]
+                    stacking = position
+                    if reverse then stacking = -stacking
+                    order.Push({ node: layer, stacking: stacking })
+                end if
+            end for
+        end for
+    end if
+    for each path in DKL_Arr(DKL_Get(rec.ext, "repeatPaths"))
+        if not needed.DoesExist(path) then DKV_DestroyPageRepeat(r, path)
+    end for
+    rec.ext.repeatPaths = needed.Keys()
+    return order
+end function
+
+sub DKV_CopyRepeatScroll(r as object, source as object, copy as object)
+    original = r.nodes[source.path]
+    repeated = r.nodes[copy.path]
+    if original <> invalid and repeated <> invalid and original.layout.scroll <> invalid
+        repeated.kids.translation = original.kids.translation
+        if repeated.type = "pager"
+            axis = 0
+            if repeated.layout.scroll.vertical then axis = 1
+            DKV_UpdatePageTransforms(r, repeated, -original.kids.translation[axis])
+            DKV_RefreshIndicators(r, repeated)
+        end if
+    end if
+    for i = 0 to source.children.Count() - 1
+        DKV_CopyRepeatScroll(r, source.children[i], copy.children[i])
+    end for
+end sub
+
+function DKV_RepeatIds(source as object, path as string, ids = invalid as dynamic) as object
+    if ids = invalid then ids = DKV_Dict()
+    id = DKL_Get(source.div, "id")
+    if DKL_IsString(id) then ids[id] = path + ":" + id
+    for i = 0 to source.children.Count() - 1
+        DKV_RepeatIds(source.children[i], path + "/" + i.ToStr(), ids)
+    end for
+    return ids
+end function
+
+function DKV_RepeatLayout(r as object, source as object, path as string, ids = invalid as dynamic) as object
+    if ids = invalid then ids = DKV_RepeatIds(source, path)
+    copy = {}
+    for each key in source
+        if key <> "children" and key <> "div"
+            copy[key] = source[key]
+        end if
+    end for
+    copy.path = path
+    copy.div = {}
+    for each key in source.div
+        copy.div[key] = source.div[key]
+    end for
+    copy.div.__path = path
+    copy.div.__repeat_source = source.path
+    if DKL_IsString(DKL_Get(copy.div, "id")) then copy.div.id = ids[copy.div.id]
+    pagerId = DKL_Get(copy.div, "pager_id")
+    if DKL_IsString(pagerId) and ids.DoesExist(pagerId) then copy.div.pager_id = ids[pagerId]
+    ' Repeated pixels must not duplicate logical lifecycle actions or layout feedback.
+    for each key in ["visibility_actions", "disappear_actions", "transition_in", "transition_out", "transition_change", "layout_provider"]
+        copy.div.Delete(key)
+    end for
+    if copy.div.extensions <> invalid
+        copy.div.extensions = []
+        for each extension in DKL_Arr(DKL_Get(source.div, "extensions"))
+            if DKL_StrField(extension, "id") <> "size_provider" then copy.div.extensions.Push(extension)
+        end for
+    end if
+    if r.ui[source.path] <> invalid
+        state = {}
+        for each key in r.ui[source.path]
+            state[key] = r.ui[source.path][key]
+        end for
+        r.ui[path] = state
+    end if
+    if copy.scroll <> invalid
+        scroll = {}
+        for each key in copy.scroll
+            scroll[key] = copy.scroll[key]
+        end for
+        copy.scroll = scroll
+    end if
+    copy.children = []
+    for i = 0 to source.children.Count() - 1
+        copy.children.Push(DKV_RepeatLayout(r, source.children[i], path + "/" + i.ToStr(), ids))
+    end for
+    return copy
+end function
+
+sub DKV_DestroyPageRepeat(r as object, path as string)
+    for each candidate in r.nodes.Keys()
+        if candidate = path or Left(candidate, Len(path) + 1) = path + "/"
+            child = r.nodes[candidate]
+            for each key in r.anims.Keys()
+                if Left(key, Len(child.uid) + 1) = child.uid + ":" then DKV_StopAnim(r, key)
+            end for
+            outer = DKL_Get(child.ext, "repeatOuter")
+            if outer <> invalid and outer.getParent() <> invalid then outer.getParent().removeChild(outer)
+            DKV_DestroyRecord(r, child)
+            r.ui.Delete(candidate)
+            r.visState.Delete(candidate)
+        end if
+    end for
+end sub
+
 ' Moves a scroller to an absolute offset.
 sub DKV_ScrollTo(r as object, rec as object, offset as dynamic, animated as boolean)
     if rec.layout.scroll = invalid then return
@@ -283,6 +480,7 @@ sub DKV_ScrollTo(r as object, rec as object, offset as dynamic, animated as bool
     st.offset = DKV_ClampOffset(rec, offset)
     st.current = DKV_ItemAtOffset(rec, st.offset)
     DKV_ApplyScroll(r, rec, animated)
+    DKV_RefreshRepeatingAncestors(r, rec)
     if rec.type = "pager" and prev <> st.current then DKV_RefreshIndicators(r, rec)
     DKV_ViewEvent(r, "scroll", rec.path, { offset: st.offset, item: st.current })
     DKV_AfterScroll(r)
@@ -320,6 +518,7 @@ sub DKV_SetCurrentItem(r as object, rec as object, idx as dynamic, animated as b
     end if
     st.offset = target
     DKV_ApplyScroll(r, rec, animated)
+    DKV_RefreshRepeatingAncestors(r, rec)
     if prev <> i
         if sc.kind = "pager"
             DKV_RefreshIndicators(r, rec)
@@ -403,7 +602,7 @@ end sub
 sub DKV_RefreshIndicators(r as object, pagerRec as object)
     pid = DKL_Get(pagerRec.div, "id")
     if not DKL_IsString(pid) then return
-    for each p in r.nodes
+    for each p in r.nodes.Keys()
         rec = r.nodes[p]
         if rec.type = "indicator" and DKL_Get(rec.div, "pager_id") = pid then DKV_UpdateIndicator(r, rec)
     end for
