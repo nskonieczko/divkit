@@ -40,6 +40,7 @@ The host shows a single card and provides the test connection for `div_action`.
 
 `Samples/UIKitIntegration/DivKitSample.xcodeproj` – sample project with simple DivKit integration using Swift Package Manager and UIKit.
 `Samples/SwiftUIIntegration/DivKitSample.xcodeproj` – sample project with simple DivKit integration using Swift Package Manager and SwiftUI.
+`Samples/TVOSSample/DivKitTVOSSample.xcodeproj` – Apple TV (tvOS) sample project that also hosts the tvOS focus tests. See [TVOS.md](TVOS.md) for tvOS support and its parity matrix.
 
 ---
 

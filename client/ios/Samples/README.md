@@ -45,3 +45,5 @@ To create `DivView` (UIKit) or `DivHostingView` (SwiftUI), you need to provide a
     )
 ```
 
+## Apple TV (tvOS)
+`TVOSSample` shows a DivKit card on Apple TV, driven by the focus engine and the Siri Remote. See [TVOS.md](../TVOS.md) for setup, the remote interaction model and the tvOS parity matrix.
