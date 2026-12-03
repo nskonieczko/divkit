@@ -1,0 +1,440 @@
+' Typed value helpers for the expression engine (port of web expressions/utils.ts).
+' A typed value is { t: <type>, v: <value> }, see docs/ARCHITECTURE.md.
+
+function DKE_Val(t as string, v as dynamic) as object
+    return { t: t, v: v }
+end function
+
+function DKE_Int(v as dynamic) as object
+    l& = v
+    return { t: "integer", v: l& }
+end function
+
+function DKE_Num(v as dynamic) as object
+    d# = v
+    return { t: "number", v: d# }
+end function
+
+function DKE_Bool(v as boolean) as object
+    return { t: "boolean", v: v }
+end function
+
+function DKE_Str(v as string) as object
+    return { t: "string", v: v }
+end function
+
+function DKE_DateVal(ms as dynamic) as object
+    l& = ms
+    return { t: "datetime", v: { ms: l& } }
+end function
+
+function DKE_Error(msg as string) as object
+    return { message: msg }
+end function
+
+' Error already formatted as "Failed to evaluate [...]" (FuncError in the web client).
+function DKE_FuncError(msg as string, details as string) as object
+    return { message: "Failed to evaluate [" + msg + "]. " + details, isFuncError: true }
+end function
+
+function DKE_TypeToString(t as string) as string
+    if t = "datetime" then return "DateTime"
+    if t = "" then return ""
+    return UCase(Left(t, 1)) + Mid(t, 2)
+end function
+
+' url/color behave as strings for unary/logical/ternary operands.
+function DKE_ValToInternal(val as object) as object
+    if val.t = "url" or val.t = "color" then return { t: "string", v: val.v }
+    return val
+end function
+
+' ---------------------------------------------------------------- stringification
+
+function DKE_NumberToDivKitString(x as double) as string
+    res = DK_NumberToString(x)
+    if res.Instr(".") < 0
+        epos = res.Instr("e")
+        if epos >= 0
+            res = Left(res, epos) + ".0" + Mid(res, epos + 1)
+        else
+            res = res + ".0"
+        end if
+    end if
+    epos = res.Instr("e")
+    if epos >= 0
+        rest = Mid(res, epos + 2)
+        if Left(rest, 1) = "+" then rest = Mid(rest, 2)
+        res = Left(res, epos) + "E" + rest
+    end if
+    return res
+end function
+
+function DKE_ValToString(val as object, stringifyComplex as boolean) as string
+    t = val.t
+    if t = "string" or t = "url" then return val.v
+    if t = "integer" then return val.v.ToStr()
+    if t = "number" then return DKE_NumberToDivKitString(val.v)
+    if t = "boolean"
+        if val.v then return "true"
+        return "false"
+    end if
+    if t = "datetime" then return DKE_DateToString(val.v.ms)
+    if t = "color" then return DKE_TransformColor(val.v)
+    if t = "dict" or t = "array"
+        if stringifyComplex then return DK_JsonStringify(val.v, true)
+        return "<" + t + ">"
+    end if
+    if t = "function"
+        if val.name <> invalid and val.name <> "" then return val.name
+        if val.v.Count() > 0 and val.v[0].name <> invalid and val.v[0].name <> "" then return val.v[0].name
+        return "Function"
+    end if
+    if t = "error" then return val.v
+    throw DKE_Error("Unexpected type " + t)
+end function
+
+' valToString with complex values serialized (used for string templates and toString()).
+function DKE_ValueToString(typed as object) as string
+    return DKE_ValToString(typed, true)
+end function
+
+function DKE_ValToPreview(val as object) as string
+    res = DKE_ValToString(val, false)
+    if val.t = "string"
+        res = "'" + res.Replace("\", "\\").Replace("'", "\'") + "'"
+    end if
+    return res
+end function
+
+function DKE_ArgsToStr(args as object) as string
+    parts = []
+    for each a in args
+        parts.Push(DKE_ValToPreview(a))
+    end for
+    return parts.Join(", ")
+end function
+
+function DKE_ArgsTypes(args as object) as string
+    parts = []
+    for each a in args
+        parts.Push(DKE_TypeToString(a.t))
+    end for
+    return parts.Join(", ")
+end function
+
+' ---------------------------------------------------------------- integers
+
+function DKE_IsIntegralDouble(x as double) as boolean
+    if not DK_IsFinite(x) then return false
+    return DK_Trunc(x) = x
+end function
+
+' True when a double lies inside the int64 range (inclusive).
+function DKE_DoubleFitsLong(x as double) as boolean
+    return x >= -9223372036854775808# and x < 9223372036854775808#
+end function
+
+' ---------------------------------------------------------------- colors
+
+function DKE_HexDigit(ch as string) as integer
+    c = Asc(LCase(ch))
+    if c >= 48 and c <= 57 then return c - 48
+    if c >= 97 and c <= 102 then return c - 87
+    return -1
+end function
+
+' Parses #AARRGGBB, #ARGB, #RRGGBB, #RGB (case-insensitive). Returns { a, r, g, b } or invalid.
+function DKE_ParseColor(s as dynamic) as dynamic
+    if not DK_IsString(s) then return invalid
+    n = Len(s)
+    if Left(s, 1) <> "#" then return invalid
+    if n <> 9 and n <> 5 and n <> 7 and n <> 4 then return invalid
+    vals = []
+    for i = 2 to n
+        d = DKE_HexDigit(Mid(s, i, 1))
+        if d < 0 then return invalid
+        vals.Push(d)
+    end for
+    comps = []
+    if n = 9 or n = 7
+        for i = 0 to vals.Count() - 1 step 2
+            comps.Push(vals[i] * 16 + vals[i + 1])
+        end for
+    else
+        for each d in vals
+            comps.Push(d * 17)
+        end for
+    end if
+    if comps.Count() = 3 then comps.Unshift(255)
+    return { a: DK_ToDouble(comps[0]), r: DK_ToDouble(comps[1]), g: DK_ToDouble(comps[2]), b: DK_ToDouble(comps[3]) }
+end function
+
+function DKE_SafeConvertColor(s as dynamic) as object
+    c = DKE_ParseColor(s)
+    if c = invalid then throw DKE_Error("Unable to convert value to Color, expected format #AARRGGBB.")
+    return c
+end function
+
+function DKE_StringifyColor(c as object) as string
+    out = "#"
+    for each comp in [c.a, c.r, c.g, c.b]
+        v# = comp
+        if v# < 0 or v# > 255 or v# <> v# then throw DKE_Error("Value out of range 0..1.")
+        n = DK_ToLong(DK_JsRound(v#))
+        out = out + DK_PadHex(n, 2)
+    end for
+    return UCase(out)
+end function
+
+function DKE_TransformColor(s as dynamic) as string
+    return DKE_StringifyColor(DKE_SafeConvertColor(s))
+end function
+
+' ---------------------------------------------------------------- urls
+
+' Approximates `new URL(value)` validity: an absolute URL with a scheme; special schemes need a host.
+function DKE_IsValidUrl(s as dynamic) as boolean
+    if not DK_IsString(s) then return false
+    t = s.Trim()
+    rx = CreateObject("roRegex", "^([a-zA-Z][a-zA-Z0-9+.\-]*):(.*)$", "s")
+    m = rx.Match(t)
+    if m.Count() < 3 then return false
+    scheme = LCase(m[1])
+    rest = m[2]
+    if scheme = "http" or scheme = "https" or scheme = "ftp" or scheme = "ws" or scheme = "wss"
+        rest = rest.Replace("\", "/")
+        while Left(rest, 1) = "/"
+            rest = Mid(rest, 2)
+        end while
+        hostEnd = Len(rest)
+        for i = 1 to Len(rest)
+            ch = Mid(rest, i, 1)
+            if ch = "/" or ch = "?" or ch = "#"
+                hostEnd = i - 1
+                exit for
+            end if
+        end for
+        host = Left(rest, hostEnd)
+        at = host.Instr("@")
+        while at >= 0
+            host = Mid(host, at + 2)
+            at = host.Instr("@")
+        end while
+        if host = "" or host.Instr(" ") >= 0 or host.Instr("<") >= 0 or host.Instr(">") >= 0 then return false
+        colon = host.Instr(":")
+        if Left(host, 1) <> "[" and colon >= 0
+            port = Mid(host, colon + 2)
+            if colon = 0 then return false
+            for i = 1 to Len(port)
+                if not DKE_PIsDigit(Mid(port, i, 1)) then return false
+            end for
+        end if
+    end if
+    return true
+end function
+
+sub DKE_CheckUrl(s as dynamic)
+    if not DKE_IsValidUrl(s) then throw DKE_Error("Incorrect url value.")
+end sub
+
+' ---------------------------------------------------------------- JSON <-> typed
+
+' JavaScript `typeof` style name of a plain JSON value, capitalized for messages.
+function DKE_JsTypeName(v as dynamic) as string
+    if v = invalid then return "null"
+    if DK_IsString(v) then return "string"
+    if DK_IsBool(v) then return "boolean"
+    if DK_IsNumberType(v) then return "number"
+    if DK_IsArray(v) then return "array"
+    if DK_IsDict(v) then return "dict"
+    return "undefined"
+end function
+
+' Port of convertJsValueToDivKit. checkOverflow mirrors the presence of an eval context.
+function DKE_ConvertJsValue(v as dynamic, evalType as string, checkOverflow = true as boolean) as object
+    if evalType = "function" then throw DKE_Error("Cannot convert function")
+    jsType = DKE_JsTypeName(v)
+    expected = evalType
+    if evalType = "integer" then expected = "number"
+    if evalType = "color" or evalType = "url" then expected = "string"
+    ok = false
+    if evalType = "dict"
+        ok = jsType = "dict" or jsType = "array"
+    else if evalType <> "datetime"
+        ok = jsType = expected
+    end if
+    if not ok
+        throw DKE_Error("Incorrect value type: expected " + DKE_TypeToString(evalType) + ", got " + DKE_TypeToString(jsType) + ".")
+    end if
+    if evalType = "integer"
+        if DK_IsIntegerType(v) then return DKE_Int(v)
+        d# = v
+        if checkOverflow and DK_IsFinite(d#) and not DKE_DoubleFitsLong(d#) then throw DKE_Error("Integer overflow.")
+        if not DKE_IsIntegralDouble(d#) or not DKE_DoubleFitsLong(d#) then throw DKE_Error("Cannot convert value to integer.")
+        return DKE_Int(d#)
+    end if
+    if evalType = "number" then return DKE_Num(v)
+    if evalType = "color" then return DKE_Val("color", DKE_TransformColor(v))
+    if evalType = "url" then DKE_CheckUrl(v)
+    return DKE_Val(evalType, v)
+end function
+
+' Converts a plain JSON value to a typed value for a declared variable type (variable.ts rules).
+' Returns { t: "error", v: message } when the value does not fit the type.
+function DKE_TypedFromJson(evalType as string, v as dynamic) as object
+    t = evalType
+    try
+        if t = "string"
+            if DK_IsString(v) then return DKE_Str(v)
+        else if t = "integer"
+            if DK_IsIntegerType(v) then return DKE_Int(v)
+            if DK_IsFloatType(v)
+                d# = v
+                if DKE_IsIntegralDouble(d#) and DKE_DoubleFitsLong(d#) then return DKE_Int(d#)
+            end if
+        else if t = "number"
+            if DK_IsNumberType(v) and DK_IsFinite(v) then return DKE_Num(v)
+        else if t = "boolean"
+            if DK_IsBool(v) then return DKE_Bool(v)
+            if DK_IsNumberType(v)
+                if v = 1 then return DKE_Bool(true)
+                if v = 0 then return DKE_Bool(false)
+            end if
+        else if t = "color"
+            if DKE_ParseColor(v) <> invalid then return DKE_Val("color", DKE_TransformColor(v))
+        else if t = "url"
+            if DKE_IsValidUrl(v) then return DKE_Val("url", v)
+        else if t = "dict"
+            if DK_IsDict(v) then return DKE_Val("dict", v)
+        else if t = "array"
+            if DK_IsArray(v) then return DKE_Val("array", v)
+        else if t = "datetime"
+            if DK_IsNumberType(v) then return DKE_DateVal(v)
+        end if
+    catch e
+    end try
+    return { t: "error", v: "Incorrect variable value" }
+end function
+
+' Converts a typed value back to a plain JSON-compatible value.
+function DKE_TypedToJson(typed as object) as dynamic
+    if typed = invalid then return invalid
+    if typed.t = "datetime" then return typed.v.ms
+    if typed.t = "function" or typed.t = "error" then return invalid
+    return typed.v
+end function
+
+' ---------------------------------------------------------------- dates (proleptic Gregorian, UTC)
+
+function DKE_DaysFromCivil(y as longinteger, m as integer, d as integer) as longinteger
+    if m <= 2 then y = y - 1
+    if y >= 0
+        era& = y \ 400
+    else
+        era& = (y - 399) \ 400
+    end if
+    yoe& = y - era& * 400
+    mp = m + 9
+    if m > 2 then mp = m - 3
+    doy& = (153 * mp + 2) \ 5 + d - 1
+    doe& = yoe& * 365 + yoe& \ 4 - yoe& \ 100 + doy&
+    return era& * 146097 + doe& - 719468
+end function
+
+function DKE_FloorDiv(a as longinteger, b as longinteger) as longinteger
+    q& = a \ b
+    if (a mod b <> 0) and ((a < 0) <> (b < 0)) then q& = q& - 1
+    return q&
+end function
+
+' Splits epoch milliseconds into UTC calendar fields.
+' dow: 0 = Sunday .. 6 = Saturday; doy: 1-based day of year.
+function DKE_DateParts(ms as longinteger) as object
+    days& = DKE_FloorDiv(ms, 86400000&)
+    rem& = ms - days& * 86400000&
+    z& = days& + 719468
+    if z& >= 0
+        era& = z& \ 146097
+    else
+        era& = (z& - 146096) \ 146097
+    end if
+    doe& = z& - era& * 146097
+    yoe& = (doe& - doe& \ 1460 + doe& \ 36524 - doe& \ 146096) \ 365
+    y& = yoe& + era& * 400
+    doy& = doe& - (365 * yoe& + yoe& \ 4 - yoe& \ 100)
+    mp& = (5 * doy& + 2) \ 153
+    d& = doy& - (153 * mp& + 2) \ 5 + 1
+    if mp& < 10
+        mo& = mp& + 3
+    else
+        mo& = mp& - 9
+    end if
+    if mo& <= 2 then y& = y& + 1
+    dow& = (days& + 4) mod 7
+    if dow& < 0 then dow& = dow& + 7
+    jan1& = DKE_DaysFromCivil(y&, 1, 1)
+    return {
+        year: y&, month: DK_ToLong(mo&), day: DK_ToLong(d&),
+        hours: rem& \ 3600000&, minutes: (rem& \ 60000&) mod 60&, seconds: (rem& \ 1000&) mod 60&,
+        millis: rem& mod 1000&, dow: DK_ToLong(dow&), doy: days& - jan1& + 1
+    }
+end function
+
+' Builds epoch milliseconds from (possibly out-of-range) UTC fields, like Date.UTC.
+function DKE_MsFromParts(year as longinteger, month as longinteger, day as longinteger, hours as longinteger, minutes as longinteger, seconds as longinteger, millis as longinteger) as longinteger
+    m0& = month - 1
+    y& = year + DKE_FloorDiv(m0&, 12&)
+    mo& = m0& - DKE_FloorDiv(m0&, 12&) * 12& + 1
+    days& = DKE_DaysFromCivil(y&, mo&, 1) + day - 1
+    return days& * 86400000& + hours * 3600000& + minutes * 60000& + seconds * 1000& + millis
+end function
+
+function DKE_DaysInMonth(year as longinteger, month as integer) as integer
+    nextY& = year
+    nextM = month + 1
+    if nextM > 12
+        nextM = 1
+        nextY& = year + 1
+    end if
+    return DKE_DaysFromCivil(nextY&, nextM, 1) - DKE_DaysFromCivil(year, month, 1)
+end function
+
+' Local timezone offset in minutes to add to UTC for the given instant.
+' A test override can be installed with DKE_SetTimeZoneOffset (stored in the global AA).
+function DKE_LocalOffsetMinutes(ms as longinteger) as longinteger
+    override = GetGlobalAA().__dke_tz_offset
+    if override <> invalid then return override
+    dt = CreateObject("roDateTime")
+    dt.FromSeconds(DKE_FloorDiv(ms, 1000&))
+    return -dt.GetTimeZoneOffset()
+end function
+
+sub DKE_SetTimeZoneOffset(minutes as dynamic)
+    GetGlobalAA().__dke_tz_offset = minutes
+end sub
+
+function DKE_ToLocalMs(ms as longinteger) as longinteger
+    return ms + DKE_LocalOffsetMinutes(ms) * 60000&
+end function
+
+function DKE_Pad2(n as dynamic) as string
+    s = n.ToStr()
+    if Len(s) < 2 then s = "0" + s
+    return s
+end function
+
+function DKE_PadNum(n as dynamic, width as integer) as string
+    neg = n < 0
+    if neg then n = -n
+    s = n.ToStr()
+    if Len(s) < width then s = String(width - Len(s), "0") + s
+    if neg then s = "-" + s
+    return s
+end function
+
+' dateToString: "YYYY-MM-DD HH:MM:SS" in local time.
+function DKE_DateToString(ms as longinteger) as string
+    p = DKE_DateParts(DKE_ToLocalMs(ms))
+    return p.year.ToStr() + "-" + DKE_Pad2(p.month) + "-" + DKE_Pad2(p.day) + " " + DKE_Pad2(p.hours) + ":" + DKE_Pad2(p.minutes) + ":" + DKE_Pad2(p.seconds)
+end function

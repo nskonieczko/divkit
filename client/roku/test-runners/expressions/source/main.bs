@@ -1,0 +1,266 @@
+' Headless runner for DivKit's shared expression tests (test_data/expression_test_data).
+' Mirrors client/web/divkit/tests/expressions/expressions.test.ts and prints one line per case:
+'   DKTEST|PASS|<file>|<index>
+'   DKTEST|FAIL|<file>|<index>|<actual>|<expected>
+' Datetime cases assume UTC as the local time zone.
+
+sub main(args as dynamic)
+    DKE_SetTimeZoneOffset(0)
+    fs = CreateObject("roFileSystem")
+    files = []
+    for each f in fs.GetDirectoryListing("pkg:/tests")
+        if LCase(Right(f, 5)) = ".json" then files.Push(f)
+    end for
+    files.Sort()
+    for each f in files
+        data = DK_JsonParse(ReadAsciiFile("pkg:/tests/" + f))
+        cases = data.cases
+        idx = 0
+        for each item in cases
+            if DKT_HasWeb(item.platforms)
+                res = invalid
+                try
+                    res = DKT_RunCase(item)
+                catch e
+                    res = { ok: false, actual: "CRASH " + DKE_ErrMessage(e), expected: DK_JsonStringify(item.expected) }
+                end try
+                if res.ok
+                    print "DKTEST|PASS|" + f + "|" + idx.ToStr()
+                else
+                    print "DKTEST|FAIL|" + f + "|" + idx.ToStr() + "|" + DKT_Clean(res.actual) + "|" + DKT_Clean(res.expected)
+                end if
+            end if
+            idx = idx + 1
+        end for
+    end for
+    print "DKTEST|DONE"
+end sub
+
+function DKT_Clean(s as string) as string
+    return s.Replace(Chr(10), "\n").Replace(Chr(13), "\r").Replace("|", "¦")
+end function
+
+function DKT_HasWeb(platforms as dynamic) as boolean
+    if not DK_IsArray(platforms) then return false
+    for each p in platforms
+        if p = "web" then return true
+    end for
+    return false
+end function
+
+function DKT_Ok() as object
+    return { ok: true }
+end function
+
+function DKT_Fail(actual as dynamic, expected as dynamic) as object
+    return { ok: false, actual: DKT_Show(actual), expected: DKT_Show(expected) }
+end function
+
+function DKT_Show(v as dynamic) as string
+    if DK_IsString(v) then return v
+    if type(v) = "roAssociativeArray" and v.t <> invalid
+        if v.t = "datetime" then return "datetime:" + DKE_ValToString(v, false)
+        if v.t = "function" then return "function"
+        return v.t + ":" + DK_JsonStringify(v.v)
+    end if
+    return DK_JsonStringify(v)
+end function
+
+function DKT_NewContext(weekStartDay as integer) as object
+    ctx = DKE_NewContext()
+    ctx.vars = DK_Dict()
+    ctx.getVariable = function(name as string) as dynamic
+        return m.vars[name]
+    end function
+    ctx.weekStartDay = weekStartDay
+    return ctx
+end function
+
+function DKT_WeekStartDay(item as object) as integer
+    ps = item.platform_specific
+    if DK_IsDict(ps) and DK_IsDict(ps.web) and ps.web.weekStartDay <> invalid
+        return ps.web.weekStartDay
+    end if
+    return 0
+end function
+
+function DKT_ExpectedErrorMatches(expected as object, message as string) as object
+    if expected.type <> "error" then return DKT_Fail("error:" + message, expected)
+    if DK_IsString(expected.value) and expected.value <> "" and expected.value <> message
+        return DKT_Fail("error:" + message, "error:" + expected.value)
+    end if
+    return DKT_Ok()
+end function
+
+function DKT_RunCase(item as object) as object
+    expected = item.expected
+    ctx = DKT_NewContext(DKT_WeekStartDay(item))
+
+    if DK_IsArray(item.variables)
+        for each variable in item.variables
+            value = variable.value
+            if DK_IsString(value)
+                try
+                    ast = DKE_Parse(value)
+                catch e
+                    return DKT_ExpectedErrorMatches(expected, DKE_ErrMessage(e))
+                end try
+                res = DKE_Evaluate(ast, ctx).result
+                if res.t = "error" then return DKT_ExpectedErrorMatches(expected, res.v)
+                value = DKE_TypedToJson(res)
+            end if
+            typed = DKE_TypedFromJson(variable.type, value)
+            if typed.t = "error" then return DKT_Fail("variable " + variable.name + ": " + typed.v, expected)
+            ctx.vars[variable.name] = typed
+        end for
+    end if
+
+    if DK_IsArray(item.functions)
+        custom = DK_Dict()
+        for each fn in item.functions
+            list = custom[fn.name]
+            if list = invalid
+                list = []
+                custom[fn.name] = list
+            end if
+            fargs = []
+            names = []
+            for each a in fn.arguments
+                fargs.Push({ type: a.type, name: a.name })
+                names.Push(a.name)
+            end for
+            list.Push({ args: fargs, argNames: names, returnType: fn.return_type, body: fn.body })
+        end for
+        ctx.customFunctions = custom
+    end if
+
+    try
+        ast = DKE_Parse(item.expression)
+    catch e
+        if DK_IsString(expected.value) and expected.value <> ""
+            if expected.type = "error" and expected.value = DKE_ErrMessage(e) then return DKT_Ok()
+            return DKT_Fail("error:" + DKE_ErrMessage(e), expected)
+        end if
+        if expected.type = "error" then return DKT_Ok()
+        return DKT_Fail("error:" + DKE_ErrMessage(e), expected)
+    end try
+
+    out = DKE_Evaluate(ast, ctx)
+    result = out.result
+    emptyExpected = DK_IsString(expected.value) and expected.value = ""
+    if not emptyExpected or result.t <> "error"
+        if not DKT_ResultMatches(result, expected) then return DKT_Fail(result, expected)
+    else if result.t <> expected.type
+        return DKT_Fail(result, expected)
+    end if
+
+    warnings = out.warnings
+    if warnings.Count() > 0 or item.expected_warnings <> invalid
+        ew = item.expected_warnings
+        if not DK_IsArray(ew) then ew = []
+        if not DKT_DeepEqual(warnings, ew)
+            return { ok: false, actual: "warnings:" + DK_JsonStringify(warnings), expected: "warnings:" + DK_JsonStringify(ew) }
+        end if
+    end if
+    return DKT_Ok()
+end function
+
+function DKT_ResultMatches(result as object, expected as object) as boolean
+    et = expected.type
+    ev = expected.value
+    if et = "integer" and result.t <> "integer" then return false
+    if result.t = "array" and et = "unordered_array"
+        return DKT_SameMultiset(result.v, ev)
+    end if
+    if result.t = "number" and et = "number"
+        return DKT_CloseTo(result.v, ev)
+    end if
+    if result.t <> et then return false
+    if et = "boolean"
+        return DKT_BoolNum(result.v) = DKT_BoolNum(ev)
+    else if et = "integer"
+        if not DK_IsNumberType(ev) then return false
+        return DK_ToDouble(result.v) = DK_ToDouble(ev)
+    else if et = "datetime"
+        return DKE_ValToString(result, false) = ev
+    else if et = "color"
+        return DKE_TransformColor(result.v) = DKE_TransformColor(ev)
+    else if et = "error"
+        return result.v = ev
+    end if
+    return DKT_DeepEqual(result.v, ev)
+end function
+
+function DKT_BoolNum(v as dynamic) as integer
+    if DK_IsBool(v)
+        if v then return 1
+        return 0
+    end if
+    if DK_IsNumberType(v) and v <> 0 then return 1
+    return 0
+end function
+
+' vitest toBeCloseTo with the default precision (2 digits).
+function DKT_CloseTo(actual as dynamic, expected as dynamic) as boolean
+    if not DK_IsNumberType(expected) then return false
+    a# = DK_ToDouble(actual)
+    e# = DK_ToDouble(expected)
+    if a# = e# then return true
+    if not DK_IsFinite(a#) or not DK_IsFinite(e#) then return false
+    return DK_AbsDouble(a# - e#) < 0.005#
+end function
+
+function DKT_SameMultiset(actual as object, expected as dynamic) as boolean
+    if not DK_IsArray(expected) or actual.Count() <> expected.Count() then return false
+    used = []
+    for each x in expected
+        used.Push(false)
+    end for
+    for each a in actual
+        found = false
+        for i = 0 to expected.Count() - 1
+            if not used[i] and DKT_DeepEqual(a, expected[i])
+                used[i] = true
+                found = true
+                exit for
+            end if
+        end for
+        if not found then return false
+    end for
+    return true
+end function
+
+function DKT_DeepEqual(a as dynamic, b as dynamic) as boolean
+    if DK_IsNumberType(a) or DK_IsNumberType(b)
+        if not (DK_IsNumberType(a) and DK_IsNumberType(b)) then return false
+        return DK_ToDouble(a) = DK_ToDouble(b)
+    end if
+    if DK_IsString(a) or DK_IsString(b)
+        if not (DK_IsString(a) and DK_IsString(b)) then return false
+        return a = b
+    end if
+    if DK_IsBool(a) or DK_IsBool(b)
+        if not (DK_IsBool(a) and DK_IsBool(b)) then return false
+        return a = b
+    end if
+    if a = invalid or b = invalid
+        return a = invalid and b = invalid
+    end if
+    if DK_IsArray(a) or DK_IsArray(b)
+        if not (DK_IsArray(a) and DK_IsArray(b)) then return false
+        if a.Count() <> b.Count() then return false
+        for i = 0 to a.Count() - 1
+            if not DKT_DeepEqual(a[i], b[i]) then return false
+        end for
+        return true
+    end if
+    if DK_IsDict(a) and DK_IsDict(b)
+        if a.Count() <> b.Count() then return false
+        for each k in a
+            if not b.DoesExist(k) then return false
+            if not DKT_DeepEqual(a[k], b[k]) then return false
+        end for
+        return true
+    end if
+    return false
+end function

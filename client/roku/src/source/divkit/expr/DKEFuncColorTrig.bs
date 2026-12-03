@@ -1,0 +1,215 @@
+' Color, trigonometry and interval functions (port of funcs/colors.ts, trigonometry.ts, interval.ts).
+
+sub DKE_RegisterColors(reg as object)
+    for each t in ["string", "color"]
+        DKE_RegFunc(reg, "getColorAlpha", [t], DKE_FnGetColorAlpha)
+        DKE_RegFunc(reg, "getColorRed", [t], DKE_FnGetColorRed)
+        DKE_RegFunc(reg, "getColorGreen", [t], DKE_FnGetColorGreen)
+        DKE_RegFunc(reg, "getColorBlue", [t], DKE_FnGetColorBlue)
+        DKE_RegFunc(reg, "setColorAlpha", [t, "number"], DKE_FnSetColorAlpha)
+        DKE_RegFunc(reg, "setColorRed", [t, "number"], DKE_FnSetColorRed)
+        DKE_RegFunc(reg, "setColorGreen", [t, "number"], DKE_FnSetColorGreen)
+        DKE_RegFunc(reg, "setColorBlue", [t, "number"], DKE_FnSetColorBlue)
+    end for
+    DKE_RegFunc(reg, "rgb", ["number", "number", "number"], DKE_FnRgb)
+    DKE_RegFunc(reg, "argb", ["number", "number", "number", "number"], DKE_FnArgb)
+    DKE_RegFunc(reg, "alphaBlend", ["color", "color"], DKE_FnAlphaBlend)
+end sub
+
+function DKE_ColorGet(args as object, field as string) as object
+    c = DKE_SafeConvertColor(args[0].v)
+    return DKE_Num(c[field] / 255#)
+end function
+
+function DKE_ColorSet(args as object, field as string) as object
+    c = DKE_SafeConvertColor(args[0].v)
+    v# = args[1].v
+    c[field] = v# * 255#
+    return DKE_Val("color", DKE_StringifyColor(c))
+end function
+
+function DKE_FnGetColorAlpha(ec as object, args as object) as object
+    return DKE_ColorGet(args, "a")
+end function
+
+function DKE_FnGetColorRed(ec as object, args as object) as object
+    return DKE_ColorGet(args, "r")
+end function
+
+function DKE_FnGetColorGreen(ec as object, args as object) as object
+    return DKE_ColorGet(args, "g")
+end function
+
+function DKE_FnGetColorBlue(ec as object, args as object) as object
+    return DKE_ColorGet(args, "b")
+end function
+
+function DKE_FnSetColorAlpha(ec as object, args as object) as object
+    return DKE_ColorSet(args, "a")
+end function
+
+function DKE_FnSetColorRed(ec as object, args as object) as object
+    return DKE_ColorSet(args, "r")
+end function
+
+function DKE_FnSetColorGreen(ec as object, args as object) as object
+    return DKE_ColorSet(args, "g")
+end function
+
+function DKE_FnSetColorBlue(ec as object, args as object) as object
+    return DKE_ColorSet(args, "b")
+end function
+
+function DKE_Scale255(v as double) as double
+    return v * 255#
+end function
+
+function DKE_FnRgb(ec as object, args as object) as object
+    c = { a: 255#, r: DKE_Scale255(args[0].v), g: DKE_Scale255(args[1].v), b: DKE_Scale255(args[2].v) }
+    return DKE_Val("color", DKE_StringifyColor(c))
+end function
+
+function DKE_FnArgb(ec as object, args as object) as object
+    c = { a: DKE_Scale255(args[0].v), r: DKE_Scale255(args[1].v), g: DKE_Scale255(args[2].v), b: DKE_Scale255(args[3].v) }
+    return DKE_Val("color", DKE_StringifyColor(c))
+end function
+
+function DKE_CompositeComponent(bg as double, bgA as double, fg as double, fgA as double, alpha as double) as double
+    if alpha = 0 then return 0#
+    num# = DK_Trunc(255# * fg * fgA + bg * bgA * (255# - fgA))
+    return DK_Trunc(num# / (alpha * 255#))
+end function
+
+function DKE_FnAlphaBlend(ec as object, args as object) as object
+    c0 = DKE_SafeConvertColor(args[0].v)
+    c1 = DKE_SafeConvertColor(args[1].v)
+    a# = 255# - DK_Trunc((255# - c0.a) * (255# - c1.a) / 255#)
+    res = {
+        a: a#,
+        r: DKE_CompositeComponent(c0.r, c0.a, c1.r, c1.a, a#),
+        g: DKE_CompositeComponent(c0.g, c0.a, c1.g, c1.a, a#),
+        b: DKE_CompositeComponent(c0.b, c0.a, c1.b, c1.a, a#)
+    }
+    return DKE_Val("color", DKE_StringifyColor(res))
+end function
+
+' ---------------------------------------------------------------- trigonometry
+
+sub DKE_RegisterTrig(reg as object)
+    DKE_RegFunc(reg, "pi", [], DKE_FnPi)
+    DKE_RegFunc(reg, "toRadians", ["number"], DKE_FnToRadians)
+    DKE_RegFunc(reg, "toDegrees", ["number"], DKE_FnToDegrees)
+    DKE_RegFunc(reg, "sin", ["number"], DKE_FnSin)
+    DKE_RegFunc(reg, "cos", ["number"], DKE_FnCos)
+    DKE_RegFunc(reg, "tan", ["number"], DKE_FnTan)
+    DKE_RegFunc(reg, "cot", ["number"], DKE_FnCot)
+    DKE_RegFunc(reg, "atan", ["number"], DKE_FnAtan)
+    DKE_RegFunc(reg, "atan2", ["number", "number"], DKE_FnAtan2)
+    DKE_RegFunc(reg, "asin", ["number"], DKE_FnAsin)
+    DKE_RegFunc(reg, "acos", ["number"], DKE_FnAcos)
+end sub
+
+function DKE_FnPi(ec as object, args as object) as object
+    return DKE_Num(DK_Pi())
+end function
+
+function DKE_FnToRadians(ec as object, args as object) as object
+    v# = args[0].v
+    return DKE_Num(v# / 180# * DK_Pi())
+end function
+
+function DKE_FnToDegrees(ec as object, args as object) as object
+    v# = args[0].v
+    return DKE_Num(v# / DK_Pi() * 180#)
+end function
+
+function DKE_FnSin(ec as object, args as object) as object
+    return DKE_Num(DK_Sin(args[0].v))
+end function
+
+function DKE_FnCos(ec as object, args as object) as object
+    return DKE_Num(DK_Cos(args[0].v))
+end function
+
+function DKE_FnTan(ec as object, args as object) as object
+    return DKE_Num(DK_Tan(args[0].v))
+end function
+
+function DKE_FnCot(ec as object, args as object) as object
+    t# = DK_Tan(args[0].v)
+    if DK_AbsDouble(t#) < 1e-12# then throw DKE_Error("Cotangent is undefined for the given value.")
+    return DKE_Num(1# / t#)
+end function
+
+function DKE_FnAtan(ec as object, args as object) as object
+    return DKE_Num(DK_Atan(args[0].v))
+end function
+
+function DKE_FnAtan2(ec as object, args as object) as object
+    return DKE_Num(DK_Atan2(args[0].v, args[1].v))
+end function
+
+function DKE_FnAsin(ec as object, args as object) as object
+    v# = args[0].v
+    if v# > 1 or v# < -1 then throw DKE_Error("Arcsine is undefined for the given value.")
+    return DKE_Num(DK_Asin(v#))
+end function
+
+function DKE_FnAcos(ec as object, args as object) as object
+    v# = args[0].v
+    if v# > 1 or v# < -1 then throw DKE_Error("Arccosine is undefined for the given value.")
+    return DKE_Num(DK_Acos(v#))
+end function
+
+' ---------------------------------------------------------------- interval
+
+sub DKE_RegisterInterval(reg as object)
+    DKE_RegFunc(reg, "getIntervalSeconds", ["integer"], DKE_FnIntervalSeconds)
+    DKE_RegFunc(reg, "getIntervalTotalSeconds", ["integer"], DKE_FnIntervalTotalSeconds)
+    DKE_RegFunc(reg, "getIntervalMinutes", ["integer"], DKE_FnIntervalMinutes)
+    DKE_RegFunc(reg, "getIntervalTotalMinutes", ["integer"], DKE_FnIntervalTotalMinutes)
+    DKE_RegFunc(reg, "getIntervalHours", ["integer"], DKE_FnIntervalHours)
+    DKE_RegFunc(reg, "getIntervalTotalHours", ["integer"], DKE_FnIntervalTotalHours)
+    DKE_RegFunc(reg, "getIntervalTotalDays", ["integer"], DKE_FnIntervalTotalDays)
+    DKE_RegFunc(reg, "getIntervalTotalWeeks", ["integer"], DKE_FnIntervalTotalWeeks)
+end sub
+
+function DKE_Duration(args as object, delimiter as longinteger, whole = 0& as longinteger) as object
+    ms& = args[0].v
+    if ms& < 0 then throw DKE_Error("Expecting non-negative number of milliseconds.")
+    v& = ms& \ delimiter
+    if whole > 0 then v& = v& mod whole
+    return DKE_Int(v&)
+end function
+
+function DKE_FnIntervalSeconds(ec as object, args as object) as object
+    return DKE_Duration(args, 1000&, 60&)
+end function
+
+function DKE_FnIntervalTotalSeconds(ec as object, args as object) as object
+    return DKE_Duration(args, 1000&)
+end function
+
+function DKE_FnIntervalMinutes(ec as object, args as object) as object
+    return DKE_Duration(args, 60000&, 60&)
+end function
+
+function DKE_FnIntervalTotalMinutes(ec as object, args as object) as object
+    return DKE_Duration(args, 60000&)
+end function
+
+function DKE_FnIntervalHours(ec as object, args as object) as object
+    return DKE_Duration(args, 3600000&, 24&)
+end function
+
+function DKE_FnIntervalTotalHours(ec as object, args as object) as object
+    return DKE_Duration(args, 3600000&)
+end function
+
+function DKE_FnIntervalTotalDays(ec as object, args as object) as object
+    return DKE_Duration(args, 86400000&)
+end function
+
+function DKE_FnIntervalTotalWeeks(ec as object, args as object) as object
+    return DKE_Duration(args, 604800000&)
+end function

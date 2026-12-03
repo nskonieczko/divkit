@@ -1,0 +1,27 @@
+{
+  "rootDir": "src",
+  "files": [
+    "manifest",
+    "source/main.bs",
+    "source/divkit/DKVersion.bs",
+    "source/divkit/util/**/*",
+    "source/divkit/expr/**/*",
+    "source/tests/util/**/*",
+    "source/tests/expr/**/*"
+  ],
+  "stagingDir": "build/unit-expr",
+  "retainStagingDir": true,
+  "createPackage": false,
+  "plugins": [
+    "rooibos-roku"
+  ],
+  "rooibos": {
+    "catchCrashes": true,
+    "failFast": false,
+    "keepAppOpen": false,
+    "reporters": [
+      "console"
+    ],
+    "testsFilePattern": "**/*.spec.bs"
+  }
+}

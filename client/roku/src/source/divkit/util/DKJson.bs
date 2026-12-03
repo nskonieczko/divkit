@@ -1,0 +1,212 @@
+' JSON parsing/serialization with JavaScript-compatible number handling.
+
+' Creates a case-sensitive associative array for user data.
+function DK_Dict() as object
+    aa = {}
+    aa.SetModeCaseSensitive()
+    return aa
+end function
+
+function DK_IsArray(x as dynamic) as boolean
+    return type(x) = "roArray"
+end function
+
+function DK_IsDict(x as dynamic) as boolean
+    return type(x) = "roAssociativeArray"
+end function
+
+function DK_IsString(x as dynamic) as boolean
+    t = type(x)
+    return t = "String" or t = "roString"
+end function
+
+function DK_IsBool(x as dynamic) as boolean
+    t = type(x)
+    return t = "Boolean" or t = "roBoolean"
+end function
+
+' Parses JSON text. Integers become LongInteger, other numbers become Double (exact, parsed
+' from the source text). Returns invalid when the text is not valid JSON.
+function DK_JsonParse(text as string) as dynamic
+    if text = invalid then return invalid
+    data = ParseJson(text)
+    if data = invalid
+        if text.Trim() = "null" then return invalid
+        return invalid
+    end if
+    state = { hasFloat: false, count: 0 }
+    DK_JsonScan(data, state)
+    tokens = invalid
+    if state.hasFloat
+        rx = CreateObject("roRegex", "" + Chr(34) + "(?:[^" + Chr(34) + "\\]|\\.)*" + Chr(34) + "|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", "")
+        all = rx.MatchAll(text)
+        tokens = []
+        for each mt in all
+            tok = mt[0]
+            if Left(tok, 1) <> Chr(34) then tokens.Push(tok)
+        end for
+        if tokens.Count() <> state.count then tokens = invalid
+    end if
+    cursor = { tokens: tokens, i: 0 }
+    return DK_JsonNormalize(data, cursor)
+end function
+
+sub DK_JsonScan(v as dynamic, state as object)
+    if DK_IsFloatType(v)
+        state.hasFloat = true
+        state.count = state.count + 1
+    else if DK_IsIntegerType(v)
+        state.count = state.count + 1
+    else if DK_IsArray(v)
+        for each item in v
+            DK_JsonScan(item, state)
+        end for
+    else if DK_IsDict(v)
+        for each key in v
+            DK_JsonScan(v[key], state)
+        end for
+    end if
+end sub
+
+function DK_JsonNormalize(v as dynamic, cursor as object) as dynamic
+    if DK_IsIntegerType(v)
+        cursor.i = cursor.i + 1
+        l& = v
+        return l&
+    else if DK_IsFloatType(v)
+        tok = invalid
+        if cursor.tokens <> invalid then tok = cursor.tokens[cursor.i]
+        cursor.i = cursor.i + 1
+        if tok <> invalid
+            parsed = DK_ParseDouble(tok)
+            if parsed <> invalid then return parsed
+        end if
+        if type(v) = "Double" or type(v) = "roDouble" or type(v) = "roIntrinsicDouble" then return v
+        return DK_FloatToDouble(v)
+    else if DK_IsArray(v)
+        out = []
+        for each item in v
+            out.Push(DK_JsonNormalize(item, cursor))
+        end for
+        return out
+    else if DK_IsDict(v)
+        out = DK_Dict()
+        for each key in v
+            out[key] = DK_JsonNormalize(v[key], cursor)
+        end for
+        return out
+    end if
+    return v
+end function
+
+' JSON.stringify-compatible serialization (insertion key order unless sortKeys is true).
+function DK_JsonStringify(v as dynamic, sortKeys = false as boolean) as string
+    if v = invalid then return "null"
+    if DK_IsBool(v)
+        if v then return "true"
+        return "false"
+    end if
+    if DK_IsString(v) then return DK_JsonQuote(v)
+    if DK_IsIntegerType(v) then return v.ToStr()
+    if DK_IsFloatType(v)
+        if not DK_IsFinite(v) then return "null"
+        return DK_NumberToString(v)
+    end if
+    if DK_IsArray(v)
+        parts = []
+        for each item in v
+            parts.Push(DK_JsonStringify(item, sortKeys))
+        end for
+        return "[" + parts.Join(",") + "]"
+    end if
+    if DK_IsDict(v)
+        keys = []
+        for each key in v
+            keys.Push(key)
+        end for
+        if sortKeys then keys = DK_SortStrings(keys)
+        parts = []
+        for each key in keys
+            parts.Push(DK_JsonQuote(key) + ":" + DK_JsonStringify(v[key], sortKeys))
+        end for
+        return "{" + parts.Join(",") + "}"
+    end if
+    return "null"
+end function
+
+' Sorts strings by UTF-16 code units (JavaScript default sort order).
+function DK_SortStrings(arr as object) as object
+    out = []
+    out.Append(arr)
+    n = out.Count()
+    for i = 1 to n - 1
+        cur = out[i]
+        j = i - 1
+        while j >= 0 and DK_StrCompare(out[j], cur) > 0
+            out[j + 1] = out[j]
+            j = j - 1
+        end while
+        out[j + 1] = cur
+    end for
+    return out
+end function
+
+function DK_StrCompare(a as string, b as string) as integer
+    if a = b then return 0
+    la = Len(a)
+    lb = Len(b)
+    n = la
+    if lb < n then n = lb
+    for i = 1 to n
+        ca = Asc(Mid(a, i, 1))
+        cb = Asc(Mid(b, i, 1))
+        if ca <> cb
+            if ca < cb then return -1
+            return 1
+        end if
+    end for
+    if la < lb then return -1
+    if la > lb then return 1
+    return 0
+end function
+
+function DK_JsonQuote(s as string) as string
+    q = Chr(34)
+    out = q
+    n = Len(s)
+    start = 1
+    for i = 1 to n
+        c = Asc(Mid(s, i, 1))
+        if c < 32 or c = 34 or c = 92
+            out = out + Mid(s, start, i - start)
+            if c = 34
+                out = out + "\" + q
+            else if c = 92
+                out = out + "\\"
+            else if c = 8
+                out = out + "\b"
+            else if c = 9
+                out = out + "\t"
+            else if c = 10
+                out = out + "\n"
+            else if c = 12
+                out = out + "\f"
+            else if c = 13
+                out = out + "\r"
+            else
+                out = out + "\u" + DK_PadHex(c, 4)
+            end if
+            start = i + 1
+        end if
+    end for
+    out = out + Mid(s, start)
+    return out + q
+end function
+
+function DK_PadHex(n as integer, width as integer) as string
+    h = LCase(StrI(n, 16))
+    while Len(h) < width
+        h = "0" + h
+    end while
+    return h
+end function

@@ -1,0 +1,90 @@
+namespace tests
+    @suite("Expressions: public API")
+    class ExprApiTests extends rooibos.BaseTestSuite
+
+        @describe("DKE_HasExpression")
+
+        @it("detects expressions")
+        function _()
+            m.assertTrue(DKE_HasExpression("a @{b}"))
+            m.assertFalse(DKE_HasExpression("plain"))
+            m.assertFalse(DKE_HasExpression(5))
+        end function
+
+        @describe("DKE_TypedFromJson / DKE_TypedToJson")
+
+        @it("converts declared variable values")
+        function _()
+            m.assertEqual(DKE_TypedFromJson("integer", 5&), { t: "integer", v: 5& })
+            m.assertEqual(DKE_TypedFromJson("number", 1&).t, "number")
+            m.assertEqual(DKE_TypedFromJson("boolean", 1&), { t: "boolean", v: true })
+            m.assertEqual(DKE_TypedFromJson("color", "#abc").v, "#FFAABBCC")
+            m.assertEqual(DKE_TypedFromJson("integer", "x"), { t: "error", v: "Incorrect variable value" })
+            m.assertEqual(DKE_TypedFromJson("url", "not a url").t, "error")
+        end function
+
+        @it("converts typed values back to JSON")
+        function _()
+            m.assertEqual(DKE_TypedToJson({ t: "integer", v: 5& }), 5&)
+            m.assertEqual(DKE_TypedToJson(DKE_DateVal(1000&)), 1000&)
+            m.assertInvalid(DKE_TypedToJson({ t: "error", v: "x" }))
+        end function
+
+        @describe("DKE_ValueToString")
+
+        @it("stringifies typed values")
+        function _()
+            m.assertEqual(DKE_ValueToString({ t: "number", v: 2# }), "2.0")
+            m.assertEqual(DKE_ValueToString({ t: "boolean", v: false }), "false")
+            m.assertEqual(DKE_ValueToString({ t: "array", v: [1&, "a"] }), "[1,""a""]")
+        end function
+
+        @describe("DKE_Evaluate")
+
+        @it("uses context variables and stored values")
+        function _()
+            ctx = DKET_Context({ n: DKE_Int(41) })
+            ctx.store = {
+                get: function(name as string, valueType as string, scope as dynamic) as dynamic
+                    if name = "k" and valueType = "string" then return "stored"
+                    return invalid
+                end function
+            }
+            m.assertEqual(DKE_EvalString("@{n + 1}", ctx).result, { t: "integer", v: 42& })
+            m.assertEqual(DKE_EvalString("@{getStoredStringValue('k', 'fb')}", ctx).result.v, "stored")
+            m.assertEqual(DKE_EvalString("@{getStoredStringValue('other', 'fb')}", ctx).result.v, "fb")
+        end function
+
+        @it("prefers custom functions over built-ins")
+        function _()
+            ctx = DKET_Context()
+            custom = DK_Dict()
+            custom["len"] = [{ args: [{ type: "string", name: "s" }], argNames: ["s"], returnType: "integer", body: "@{100}" }]
+            ctx.customFunctions = custom
+            m.assertEqual(DKE_EvalString("@{len('abc')}", ctx).result.v, 100&)
+            m.assertEqual(DKE_EvalString("@{len(1)}", ctx).result.t, "error")
+        end function
+
+        @it("reports unknown functions")
+        function _()
+            m.assertEqual(DKET_Str("nope(1)"), "error: Failed to evaluate [nope(1)]. Unknown function name: nope.")
+        end function
+
+        @it("returns a parse error result from DKE_EvalString")
+        function _()
+            r = DKE_EvalString("@{1 +}", DKET_Context()).result
+            m.assertEqual(r.t, "error")
+        end function
+
+        @it("throws from DKE_Parse on syntax errors")
+        function _()
+            threw = false
+            try
+                DKE_Parse("@{'abc}")
+            catch e
+                threw = true
+            end try
+            m.assertTrue(threw)
+        end function
+    end class
+end namespace
