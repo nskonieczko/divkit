@@ -56,7 +56,11 @@ private final class SwitchBlockView: BlockView, VisibleBoundsTrackingLeaf {
 
   init() {
     aSwitch = SystemSwitch()
+    #if os(tvOS)
+    aSwitch.tintColor = UIColor(white: 0.5, alpha: 0.5)
+    #else
     aSwitch.tintColor = UIColor(white: 0, alpha: 0.1)
+    #endif
     #if !os(tvOS)
     aSwitch.isExclusiveTouch = true
     #endif
@@ -112,10 +116,10 @@ private final class TVSwitch: UIControl {
   override var canBecomeFocused: Bool { isEnabled }
 
   private let thumb = UIView()
-  private let thumbInset: CGFloat = 2
+  private let thumbInset: CGFloat = 4
 
   init() {
-    super.init(frame: CGRect(origin: .zero, size: CGSize(width: 51, height: 31)))
+    super.init(frame: CGRect(origin: .zero, size: uiSwitchSize))
     layer.cornerRadius = bounds.height / 2
     thumb.backgroundColor = .white
     thumb.isUserInteractionEnabled = false
@@ -136,6 +140,7 @@ private final class TVSwitch: UIControl {
   override func layoutSubviews() {
     super.layoutSubviews()
     backgroundColor = isOn ? (onTintColor ?? .systemGreen) : (tintColor ?? .lightGray)
+    layer.cornerRadius = bounds.height / 2
     let side = bounds.height - thumbInset * 2
     thumb.frame = CGRect(
       x: isOn ? bounds.width - side - thumbInset : thumbInset,
