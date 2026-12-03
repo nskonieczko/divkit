@@ -1,0 +1,195 @@
+import "pkg:/components/divkit/render/DKVPixel.bs"
+import "pkg:/components/divkit/render/DKVPixelShadow.bs"
+
+' Android ShimmerDrawable's shader matrix and iOS ShimmerGeometry/location
+' animation differ, including their public defaults. Do not mix the profiles.
+function DKXS_Prepare(job as dynamic) as object
+    try
+        if type(job) <> "roAssociativeArray" then throw "shimmer_invalid_job"
+        params = job.params
+        if params = invalid then params = {}
+        if type(params) <> "roAssociativeArray" then throw "shimmer_invalid_params"
+        reference = job.reference
+        if reference = invalid then reference = "android"
+        if reference <> "android" and reference <> "ios" then throw "shimmer_invalid_reference"
+        scale# = DKVP_DefaultNumber(job, "scale", 1)
+        if scale# <= 0 then throw "shimmer_invalid_scale"
+        corners = params.corner_radius
+        if corners = invalid then corners = {}
+        if type(corners) <> "roAssociativeArray" then throw "shimmer_invalid_corners"
+        p = DKVP_Prepare({
+            kind: "mask", width: job.width, height: job.height, limits: job.limits
+            radii: {
+                tl: scale# * DKVP_DefaultNumber(corners, "top-left", 0)
+                tr: scale# * DKVP_DefaultNumber(corners, "top-right", 0)
+                br: scale# * DKVP_DefaultNumber(corners, "bottom-right", 0)
+                bl: scale# * DKVP_DefaultNumber(corners, "bottom-left", 0)
+            }
+        })
+        if not p.ok then return p
+        p.reference = reference
+        duration# = 1.6#
+        colors = ["#FF7F7F7F", "#FFAAAAAA", "#FF7F7F7F"]
+        locations = [0.3#, 0.5#, 0.7#]
+        if reference = "ios"
+            duration# = 1#
+            colors = ["#FFE9E9E9", "#FFFBFBFB", "#FFE9E9E9"]
+            locations = [0#, 0.5#, 1#]
+        end if
+        duration# = DKVP_DefaultNumber(params, "duration", duration#)
+        if duration# <= 0 then throw "shimmer_invalid_duration"
+        ' iOS only replaces defaults if BOTH arrays are supplied.
+        if reference = "android" or (params.colors <> invalid and params.locations <> invalid)
+            if params.colors <> invalid then colors = params.colors
+            if params.locations <> invalid then locations = params.locations
+        end if
+        if type(colors) <> "roArray" or type(locations) <> "roArray" then throw "shimmer_invalid_stops"
+        if colors.Count() < 2 or colors.Count() <> locations.Count() then throw "shimmer_invalid_stops"
+        if colors.Count() > p.limits.maxStops then throw "visual_stop_limit"
+        p.stops = []
+        previous# = -1#
+        for i = 0 to colors.Count() - 1
+            position# = DKVP_Number(locations[i])
+            if position# < previous# or position# < 0 or position# > 1 then throw "shimmer_invalid_locations"
+            p.stops.Push({ position: position#, color: DKVP_Color(colors[i]) })
+            previous# = position#
+        end for
+        elapsed# = DKVP_DefaultNumber(job, "elapsed", 0)
+        if elapsed# < 0 then throw "shimmer_invalid_time"
+        p.progress = elapsed# / duration#
+        p.progress = p.progress - Int(p.progress)
+        angle# = DKVP_DefaultNumber(params, "angle", 0)
+        if reference = "android"
+            DKXS_AndroidGeometry(p, angle#)
+        else
+            DKXS_IOSGeometry(p, angle#)
+        end if
+        return p
+    catch e
+        return { ok: false, error: DKVP_Error(e) }
+    end try
+end function
+
+function DKXS_Raster(job as dynamic, cancel = invalid as dynamic) as object
+    p = DKXS_Prepare(job)
+    if not p.ok then return p
+    try
+        DKVP_CheckCancel(cancel)
+        pixels = CreateObject("roByteArray")
+        for y = 0 to p.rasterHeight - 1
+            DKVP_CheckCancel(cancel)
+            for x = 0 to p.rasterWidth - 1
+                color = DKXS_ColorAt(p.stops, DKXS_Field(p, x + 0.5#, y + 0.5#))
+                ' Exact circular-arc/pixel intersection; no stock masks, slices,
+                ' or opacity painted over the image's rectangular bounding box.
+                DKVP_PushPixel(pixels, color, DKVP_Coverage(p, x, y))
+            end for
+        end for
+        DKVP_CheckCancel(cancel)
+        return DKVP_Result(p, pixels)
+    catch e
+        return { ok: false, error: DKVP_Error(e) }
+    end try
+end function
+
+sub DKXS_AndroidGeometry(p as object, angle as double)
+    integralAngle = Int(Abs(angle))
+    if angle < 0 then integralAngle = -integralAngle
+    normalized = integralAngle mod 360
+    if normalized < 0 then normalized = normalized + 360
+    p.vertical = (normalized >= 45 and normalized < 135) or (normalized >= 225 and normalized < 315)
+    rotate# = angle
+    reverse = false
+    if normalized >= 45 and normalized < 135
+        rotate# = rotate# - 90#
+    else if normalized >= 225 and normalized < 315
+        rotate# = rotate# - 270#
+        reverse = true
+    else if normalized >= 135 and normalized < 225
+        rotate# = rotate# - 180#
+        reverse = true
+    end if
+    radians# = rotate# * 3.141592653589793# / 180#
+    p.cosine = Cos(radians#)
+    p.sine = Sin(radians#)
+    tangent# = Abs(p.sine / p.cosine)
+    distance# = p.width + tangent# * p.height
+    if p.vertical then distance# = p.height + tangent# * p.width
+    if reverse then distance# = -distance#
+    p.translation = distance# * (2# * p.progress - 1#)
+end sub
+
+sub DKXS_IOSGeometry(p as object, angle as double)
+    normalized# = -angle
+    normalized# = normalized# - Int(normalized# / 360#) * 360#
+    radians# = normalized# * 3.141592653589793# / 180#
+    if normalized# <= 45# or normalized# >= 315#
+        sx# = 0#
+        sy# = 0.5# * Sin(radians#) / Cos(radians#) + 0.5#
+        ex# = 1#
+        ey# = 1# - sy#
+    else if normalized# <= 135#
+        sx# = 0.5# * Sin(radians# - 1.5707963267948966#) / Cos(radians# - 1.5707963267948966#) + 0.5#
+        sy# = 1#
+        ex# = 1# - sx#
+        ey# = 0#
+    else if normalized# <= 225#
+        sx# = 1#
+        sy# = 0.5# - 0.5# * Sin(radians#) / Cos(radians#)
+        ex# = 0#
+        ey# = 1# - sy#
+    else
+        sx# = 0.5# - 0.5# * Sin(radians# - 1.5707963267948966#) / Cos(radians# - 1.5707963267948966#)
+        sy# = 0#
+        ex# = 1# - sx#
+        ey# = 1#
+    end if
+    side# = DKVP_Max(p.width, p.height)
+    p.startX = (p.width - side#) / 2# + sx# * side#
+    p.startY = (p.height - side#) / 2# + sy# * side#
+    p.dx = (ex# - sx#) * side#
+    p.dy = (ey# - sy#) * side#
+    p.lengthSquared = p.dx ^ 2 + p.dy ^ 2
+    first# = p.stops[0].position
+    last# = p.stops[p.stops.Count() - 1].position
+    p.translation = -last# + p.progress * (1# - first# + last#)
+end sub
+
+function DKXS_Field(p as object, x as double, y as double) as double
+    if p.reference = "ios"
+        return ((x - p.startX) * p.dx + (y - p.startY) * p.dy) / p.lengthSquared - p.translation
+    end if
+    ' Matrix.setRotate(pivot).preTranslate(dx,dy): undo rotation first,
+    ' THEN translation in shader space, not screen space.
+    x# = x - p.width / 2#
+    y# = y - p.height / 2#
+    if p.vertical then return (-p.sine * x# + p.cosine * y# + p.height / 2# - p.translation) / p.height
+    return (p.cosine * x# + p.sine * y# + p.width / 2# - p.translation) / p.width
+end function
+
+' Android's default LinearGradient interpolates unpremultiplied components.
+' Premultiplication happens on composition, not before stop interpolation.
+' The iOS geometry profile uses the same portable ramp; native Core Animation
+' color management and dithering are not reproduced by this sRGB rasterizer.
+function DKXS_ColorAt(stops as object, value as double) as object
+    if value < stops[0].position then return stops[0].color
+    low = 0
+    high = stops.Count()
+    while low < high
+        middle = (low + high) \ 2
+        if stops[middle].position <= value
+            low = middle + 1
+        else
+            high = middle
+        end if
+    end while
+    if low = stops.Count() then return stops[low - 1].color
+    left = stops[low - 1]
+    right = stops[low]
+    fraction# = (value - left.position) / (right.position - left.position)
+    result = []
+    for channel = 0 to 3
+        result.Push(left.color[channel] * (1# - fraction#) + right.color[channel] * fraction#)
+    end for
+    return result
+end function

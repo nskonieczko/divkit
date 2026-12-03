@@ -201,9 +201,9 @@ namespace tests
             layer = rec.dkxShimmer.layer
             m.assertTrue(layer.getChildCount() > 0)
             m.assertTrue(layer.visible)
-            first = DKXT_Colors(layer)
+            first = rec.dkxShimmer.frame.pixels.GetCRC32()
             DKX_Tick(m.r, 0.8)
-            m.assertNotEqual(DKXT_Colors(layer), first)
+            m.assertNotEqual(rec.dkxShimmer.frame.pixels.GetCRC32(), first)
             DKX_Sync(m.r, rec)
             m.assertEqual(rec.dkxShimmer.time, 0.8)
             rec.ext.loaded = true
@@ -219,9 +219,9 @@ namespace tests
             m.r.nodes["0"] = rec
             DKX_Sync(m.r, rec)
             layer = rec.dkxShimmer.layer
-            before = DKXT_Colors(layer)
+            before = rec.dkxShimmer.frame.pixels.GetCRC32()
             DKX_Tick(m.r, 10)
-            m.assertEqual(DKXT_Colors(layer), before)
+            m.assertEqual(rec.dkxShimmer.frame.pixels.GetCRC32(), before)
             m.assertEqual(rec.dkxShimmer.time, 0.0)
             m.assertTrue(layer.getChildCount() > 0)
         end function
@@ -279,15 +279,4 @@ function DKXT_Record(path as string, div as object) as object
         w: 100, h: 40, ext: {}, group: CreateObject("roSGNode", "Group")
     }
     return rec
-end function
-
-function DKXT_Colors(node as object) as object
-    colors = []
-    if node.hasField("color") then colors.Push(node.color)
-    for each child in node.getChildren(-1, 0)
-        for each color in DKXT_Colors(child)
-            colors.Push(color)
-        end for
-    end for
-    return colors
 end function
