@@ -1,0 +1,13 @@
+{
+  "rootDir": "../../src",
+  "files": [
+    "manifest",
+    "source/divkit/**/*",
+    "components/divkit/**/*",
+    { "src": "../test-runners/visuals/source/**/*", "dest": "source" },
+    { "src": "../test-runners/visuals/components/**/*", "dest": "components/visuals" }
+  ],
+  "stagingDir": "../../build/visuals",
+  "retainStagingDir": true,
+  "createPackage": false
+}

@@ -28,8 +28,12 @@
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLContext.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLFocus.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLLayout.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/graphics/DKNinePatch.bs" />
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVCore.bs" />
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVShapes.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVNinePatch.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVVisual.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVPixelResources.bs" />
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVText.bs" />
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVCollections.bs" />
     <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVMedia.bs" />

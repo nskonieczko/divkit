@@ -273,7 +273,7 @@ end function
 ' ---------------------------------------------------------------------------------------------
 ' Corner radii
 
-' Returns { tl, tr, br, bl } in px clamped to half the box size.
+' Returns { tl, tr, br, bl } in px using CSS's common overlap-reduction factor.
 function DKL_CornerRadii(ctx as object, border as dynamic, w as dynamic, h as dynamic) as object
     r = { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }
     if type(border) <> "roAssociativeArray" then return r
@@ -289,12 +289,16 @@ function DKL_CornerRadii(ctx as object, border as dynamic, w as dynamic, h as dy
         if DKL_IsNumber(cr["bottom-right"]) then r.br = DKL_ToPx(ctx, cr["bottom-right"])
         if DKL_IsNumber(cr["bottom-left"]) then r.bl = DKL_ToPx(ctx, cr["bottom-left"])
     end if
-    limit = DKL_Min(w, h) / 2.0
-    if limit < 0 then limit = 0
-    r.tl = DKL_Min(r.tl, limit)
-    r.tr = DKL_Min(r.tr, limit)
-    r.br = DKL_Min(r.br, limit)
-    r.bl = DKL_Min(r.bl, limit)
+    for each key in ["tl", "tr", "br", "bl"]
+        r[key] = DKL_Max(0, r[key])
+    end for
+    factor = 1#
+    for each side in [[w, r.tl + r.tr], [w, r.bl + r.br], [h, r.tl + r.bl], [h, r.tr + r.br]]
+        if side[1] > 0 then factor = DKL_Min(factor, DKL_Max(0, side[0]) / side[1])
+    end for
+    for each key in ["tl", "tr", "br", "bl"]
+        r[key] *= factor
+    end for
     return r
 end function
 

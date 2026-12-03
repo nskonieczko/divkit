@@ -121,3 +121,19 @@ detach hooks. An external `extensionFactory` overrides bundled handling. Remote 
 JSON uses the same cancellable Task bridge and can complete synchronously through an
 override; render convergence accounts for resource revisions without reentrant rendering.
 See the README's parity matrix for format/effect limitations.
+
+Decoration rasterization runs in cancellable `DKVVisualTask` workers. Gradients sample
+stable positioned stops in premultiplied sRGB, round corners use analytic area coverage,
+and box shadows convolve source alpha with a normalized separable Gaussian. Widths and
+radii arrive in device pixels; schema radial dimensions and shadow offsets/blur resolve
+their units once in the worker. Results carry unique URI/ownership tokens until the
+owning record releases them. Shimmer uses the same Task bridge with explicit frame leases,
+retaining old files until replacement Posters decode.
+
+`DKVNinePatchTask` crops independent source textures so their interpolation cannot
+sample neighbouring patches. It scales destination caps without changing source insets.
+For rounded borders it composites those textures and bakes coverage into the output
+alpha; a GPU-only mask is not required. Replacement, disposal and stale completion paths
+release only the request's owned files. Pixel-reference tests are separate from the
+structural corpus: they do not prove physical-device frame pacing, font shaping or
+native Apple compositor/color equivalence.

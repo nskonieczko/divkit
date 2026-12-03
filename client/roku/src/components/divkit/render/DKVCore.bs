@@ -70,6 +70,8 @@ end function
 
 ' Removes every node created by the renderer.
 sub DKV_Destroy(r as object)
+    DKV_ClearVisuals(r)
+    DKV_ClearNinePatches(r)
     DKV_CloseDialog(r)
     for each key in r.anims.Keys()
         DKV_StopAnim(r, key)
@@ -229,6 +231,8 @@ function DKV_NewRecord(r as object, ln as object) as object
 end function
 
 sub DKV_DestroyRecord(r as object, rec as object)
+    DKV_ClearVisuals(r, rec.uid)
+    DKV_ClearNinePatches(r, rec.uid)
     if DKV_HasFn(r.host, "detachRecord") then r.host.detachRecord(rec)
     DKV_DetachExtensions(r, rec)
     DKV_StopRecordMedia(rec)

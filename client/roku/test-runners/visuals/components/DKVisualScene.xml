@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKVisualScene" extends="Scene">
+    <interface><field id="done" type="boolean" value="false" /></interface>
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLCommon.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/graphics/DKNinePatch.bs" />
+    <script type="text/brightscript" uri="DKVisualScene.bs" />
+</component>

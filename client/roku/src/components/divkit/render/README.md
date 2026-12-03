@@ -120,9 +120,21 @@ variables without converting by `options.scale`.
 
 ## Rendering approach notes
 
-- Roku Rectangles have no corner radius: rounded fills/strokes use generated 9-patch-like mask
-  PNGs tinted with `blendColor`; gradients are drawn as rectangle slices that follow rounded
-  corners (linear axis gradients); radial / angled gradients are approximated with slices.
+- Roku Rectangles have no corner radius: solid fills/strokes retain generated masks tinted
+  with `blendColor`. Gradient backgrounds use `DKVVisualTask`: positioned premultiplied
+  sRGB stops, arbitrary angles/radial extents and analytic rounded pixel coverage. Box shadows
+  use a normalized separable Gaussian, not a scaled stock shadow. Corner overlap reduction
+  uses a common CSS factor, preserving valid asymmetric radii larger than half the short side.
+- Nine-patch backgrounds use `DKVNinePatchTask` to crop independent PNG textures before
+  filtering/scaling, preventing neighbouring source patches bleeding into the edges.
+  Insets are source pixels; destination caps scale with the renderer. Rounded output
+  composites the slices offscreen and bakes analytic alpha into a PNG, including on
+  non-OpenGL Roku models where `MaskGroup` is ignored.
+- `DKV_StartVisual` owns each Task and output until replacement/disposal. Cancel cooperatively
+  and observe through completion; stale results must release their validated ownership token.
+  Failures emit `visual_error`, without low-resolution or stock-effect fallbacks.
+  Default raster limits are 8,192 pixels per dimension, 4,194,304 output pixels and a
+  512-pixel Gaussian kernel radius; oversized work reports an error instead of downsampling.
 - `clip_to_bounds` uses `Group.clippingRect` (rectangular).
 - Inputs use `StandardKeyboardDialog` (fallback `KeyboardDialog`), selects use a dialog list.
 - Base64 / data-url previews are decoded to `tmp:/` and shown until the image / video is ready.

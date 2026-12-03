@@ -12,6 +12,18 @@ const config = JSON.parse(fs.readFileSync(path.join(ROOT, project), 'utf8'));
 const stagingDir = path.join(ROOT, config.stagingDir);
 
 bsc(project);
+// Canonical component libraries are not auto-loaded as global source by the simulator.
+// Rooibos needs the same helper closure as the production component, not just bsc imports.
+const sceneFile = path.join(stagingDir, 'components/rooibos/RooibosScene.xml');
+const libraries = [
+    'DKVPixel.bs', 'DKVPixelShadow.bs', 'DKVPixelResources.bs',
+    'DKVGifDecoder.bs', 'DKXShimmerRender.bs', 'DKXShimmer.bs'
+].map(file => `components/divkit/render/${file.replace(/\.bs$/, '.brs')}`)
+    .filter(file => fs.existsSync(path.join(stagingDir, file)));
+if (libraries.length && fs.existsSync(sceneFile)) {
+    const scripts = libraries.map(file => `    <script type="text/brightscript" uri="pkg:/${file}" />`).join('\n');
+    fs.writeFileSync(sceneFile, fs.readFileSync(sceneFile, 'utf8').replace('</component>', scripts + '\n</component>'));
+}
 const zip = stagingDir.replace(/\/$/, '') + '.zip';
 zipDir(stagingDir, zip);
 const { out } = runBrs(zip);

@@ -315,6 +315,8 @@ lines.forEach((line, index) => {
         }
     }
 });
+// Regression ceiling only: the preserved native sampling difference is not a parity target.
+assert(nativeProbeMaxError <= 11, `native low-resolution sampling regression: ${nativeProbeMaxError} > 11 bytes`);
 console.log(`PASS: ${cases.length} real BrightScript PNGs, ${checkedPixels} pixel references; every RGBA byte matches exactly.`);
 console.log(`PASS: ${native.frames.length} independent native Core Animation frames; premultiplied error <=${native.maxPremultipliedByteError} bytes.`);
 console.log(`KNOWN LIMITATION: native 1x steep-ramp sampling probe differs by up to ${nativeProbeMaxError} premultiplied bytes; dense point references do not establish device pixel equivalence.`);

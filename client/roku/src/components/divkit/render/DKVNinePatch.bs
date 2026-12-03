@@ -1,0 +1,93 @@
+' Each patch has its own texture: filtering a clipped copy of the complete image bleeds
+' neighbouring source regions into fixed corners and stretched edges.
+sub DKV_NinePatch(r as object, parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, bg as object, ownerUid as string, radii = invalid as dynamic)
+    if r.ninePatches = invalid then r.ninePatches = DKV_Dict()
+    if r.nineCounter = invalid then r.nineCounter = 0
+    r.nineCounter++
+    id = "nine_" + r.nineCounter.ToStr()
+    target = DKV_NewNode("Group", { translation: [x, y] })
+    parent.appendChild(target)
+    task = CreateObject("roSGNode", "DKVNinePatchTask")
+    if task = invalid
+        DKV_ViewEvent(r, "visual_error", "", { kind: "nine_patch_image", message: "Cannot create DKVNinePatchTask" })
+        return
+    end if
+    entry = { task: task, target: target, ownerUid: ownerUid, cancelled: false, result: invalid }
+    r.ninePatches[id] = entry
+    task.request = { id: id, url: bg.image_url, insets: DKL_Get(bg, "insets", {}), width: w, height: h, scale: r.options.scale, radii: radii }
+    task.observeField("response", "DKV_OnNinePatch")
+    r.root.appendChild(task)
+    task.control = "RUN"
+end sub
+
+sub DKV_OnNinePatch(event as object)
+    response = event.GetData()
+    task = event.GetRoSGNode()
+    task.unobserveField("response")
+    if task.getParent() <> invalid then task.getParent().removeChild(task)
+    r = m.dkv
+    entry = invalid
+    if r <> invalid and DKL_IsAA(r.ninePatches) then entry = r.ninePatches[response.id]
+    if entry <> invalid
+        if entry.task = invalid
+            entry = invalid
+        else if not entry.task.isSameNode(task)
+            entry = invalid
+        end if
+    end if
+    if entry = invalid
+        if not DKNP_Cleanup(response.directory) then print "DivKit: cannot release late nine-patch resources"
+        return
+    end if
+    entry.task = invalid
+    entry.result = response
+    if entry.cancelled or response.error <> ""
+        if DKNP_Cleanup(response.directory)
+            r.ninePatches.Delete(response.id)
+        else
+            DKV_ViewEvent(r, "visual_error", "", { kind: "nine_patch_image", message: "Cannot release nine-patch resources" })
+        end if
+        if not entry.cancelled then DKV_ViewEvent(r, "visual_error", "", { kind: "nine_patch_image", message: response.error })
+        return
+    end if
+    for each tile in response.tiles
+        poster = DKV_NewNode("Poster", {
+            translation: [tile.x, tile.y]
+            width: tile.width
+            height: tile.height
+            loadDisplayMode: "scaleToFill"
+            uri: tile.uri
+        })
+        entry.target.appendChild(poster)
+    end for
+end sub
+
+sub DKV_ClearNinePatches(r as object, ownerUid = "" as string)
+    if not DKL_IsAA(r.ninePatches) then return
+    for each id in r.ninePatches.Keys()
+        entry = r.ninePatches[id]
+        if ownerUid = "" or entry.ownerUid = ownerUid
+            entry.cancelled = true
+            DKV_ClearGroup(entry.target)
+            if entry.task <> invalid
+                entry.task.cancelled = true
+                ' Leave the observer installed until completion, including after renderer disposal.
+                ' A successful result may already be queued when cancellation is requested.
+                response = entry.task.response
+                if DKL_IsAA(response) and response.id = id
+                    if DKNP_Cleanup(response.directory)
+                        entry.task.unobserveField("response")
+                        if entry.task.getParent() <> invalid then entry.task.getParent().removeChild(entry.task)
+                        r.ninePatches.Delete(id)
+                    end if
+                end if
+            else
+                if DKNP_Cleanup(entry.result.directory)
+                    r.ninePatches.Delete(id)
+                else
+                    DKV_ViewEvent(r, "visual_error", "", { kind: "nine_patch_image", message: "Cannot release nine-patch resources" })
+                end if
+            end if
+        end if
+    end for
+end sub

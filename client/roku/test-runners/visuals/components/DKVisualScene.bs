@@ -1,0 +1,280 @@
+sub init()
+    m.top.backgroundColor = &h000000FF
+    m.caseIndex = 0
+    m.directories = []
+    m.source = CreateObject("roBitmap", { width: 6, height: 6, AlphaEnable: true })
+    for y = 0 to 5
+        for x = 0 to 5
+            ' Unique opaque source pixels expose incorrect crop offsets and texture bleeding.
+            m.source.DrawRect(x, y, 1, 1, DKVIS_Color(x, y))
+        end for
+    end for
+    m.source.GetPng(0, 0, 6, 6).WriteFile("tmp:/nine-source.png")
+    transparent = CreateObject("roBitmap", { width: 6, height: 6, AlphaEnable: true })
+    for y = 0 to 5
+        for x = 0 to 5
+            transparent.DrawRect(x, y, 1, 1, DKVIS_Color(x, y, 128))
+        end for
+    end for
+    transparent.GetPng(0, 0, 6, 6).WriteFile("tmp:/nine-alpha.png")
+    m.frames = CreateObject("roSGNode", "Group")
+    m.top.appendChild(m.frames)
+    DKVIS_Next()
+end sub
+
+function DKVIS_Color(x as integer, y as integer, alpha = 255 as integer) as longinteger
+    return (32 + x * 32) * 16777216& + (32 + y * 32) * 65536& + (x * 23 + y * 17) * 256& + alpha
+end function
+
+sub DKVIS_Check(ok as boolean, message as string)
+    if not ok then throw { message: message }
+end sub
+
+sub DKVIS_Next()
+    m.caseIndex++
+    if m.caseIndex > 5
+        m.sdkStage = 1
+        m.sdkViews = []
+        DKVIS_SDK()
+        m.deadline = CreateObject("roTimespan")
+        m.timer = CreateObject("roSGNode", "Timer")
+        m.timer.duration = 0.1
+        m.timer.repeat = true
+        m.timer.observeField("fire", "DKVIS_Done")
+        m.top.appendChild(m.timer)
+        m.timer.control = "start"
+        return
+    end if
+    dimensions = [[14, 10, 1], [3, 2, 1], [20, 16, 2], [20, 16, 2], [20, 16, 2]][m.caseIndex - 1]
+    m.task = CreateObject("roSGNode", "DKVNinePatchTask")
+    request = {
+        id: "nine-" + m.caseIndex.ToStr()
+        url: "tmp:/nine-source.png"
+        width: dimensions[0]
+        height: dimensions[1]
+        scale: dimensions[2]
+        insets: { left: 2, top: 2, right: 2, bottom: 2 }
+    }
+    if m.caseIndex >= 4 then request.radii = { tl: 12, tr: 4, br: 8, bl: 0 }
+    if m.caseIndex = 5 then request.url = "tmp:/nine-alpha.png"
+    m.task.request = request
+    m.task.observeField("response", "DKVIS_OnNine")
+    m.top.appendChild(m.task)
+    m.task.control = "RUN"
+end sub
+
+sub DKVIS_OnNine(event as object)
+    result = event.GetData()
+    try
+        DKVIS_Check(result.error = "", result.error)
+        expectedCount = 9
+        if m.caseIndex = 2 then expectedCount = 6
+        if m.caseIndex >= 4 then expectedCount = 1
+        DKVIS_Check(result.tiles.Count() = expectedCount, "Incorrect slice count")
+        output = []
+        for each tile in result.tiles
+            bitmap = CreateObject("roBitmap", tile.uri)
+            DKVIS_Check(bitmap <> invalid, "Cropped PNG did not decode")
+            DKVIS_Check(bitmap.GetWidth() = tile.sw and bitmap.GetHeight() = tile.sh, "Wrong independent texture size")
+            if m.caseIndex < 4
+                for y = 0 to bitmap.GetHeight() - 1
+                    for x = 0 to bitmap.GetWidth() - 1
+                        actual = bitmap.GetByteArray(x, y, 1, 1)
+                        reference = CreateObject("roByteArray")
+                        sx = CInt(tile.sx) + x
+                        sy = CInt(tile.sy) + y
+                        reference.Push(32 + sx * 32)
+                        reference.Push(32 + sy * 32)
+                        reference.Push(sx * 23 + sy * 17)
+                        reference.Push(255)
+                        DKVIS_Check(actual.ToHexString() = reference.ToHexString(), "Cropped PNG changed a source pixel")
+                    end for
+                end for
+            end if
+            png = CreateObject("roByteArray")
+            DKVIS_Check(png.ReadFile(tile.uri), "Cannot read crop")
+            output.Push({ tile: tile, png: png.ToBase64String() })
+            poster = CreateObject("roSGNode", "Poster")
+            poster.translation = [64 + tile.x * 8 + (m.caseIndex - 1) * 240, 64 + tile.y * 8]
+            poster.width = tile.width * 8
+            poster.height = tile.height * 8
+            poster.loadDisplayMode = "scaleToFill"
+            poster.uri = tile.uri
+            m.frames.appendChild(poster)
+        end for
+        print "DKVIS|CROPS|" + FormatJson({ id: m.caseIndex, tiles: output })
+        m.directories.Push(result.directory)
+        print "DKVIS|PASS|nine-" + m.caseIndex.ToStr()
+    catch e
+        print "DKVIS|FAIL|" + FormatJson(e)
+        m.top.done = true
+        return
+    end try
+    m.task.unobserveField("response")
+    m.top.removeChild(m.task)
+    DKVIS_Next()
+end sub
+
+sub DKVIS_Done()
+    if m.cancelling = true
+        DKVIS_CheckCancelled()
+        return
+    end if
+    ready = true
+    for each sdk in m.sdkViews
+        state = sdk.callFunc("visualState")
+        ready = ready and state.pending = 0 and state.uris.Count() > 0
+    end for
+    if not ready
+        if m.deadline.TotalMilliseconds() < 30000 then return
+        print "DKVIS|FAIL|SDK visual Tasks did not become ready"
+        m.timer.control = "stop"
+        m.top.done = true
+        return
+    end if
+    if m.readySince = invalid
+        m.readySince = CreateObject("roTimespan")
+        return
+    end if
+    if m.readySince.TotalMilliseconds() < 100 then return
+    ' brs-node 2.7.3's shared tmp: allocator corrupts files across writing workers.
+    ' Start independent pixel fixtures after prior workers finish; production stays parallel.
+    if m.sdkStage < 4
+        m.sdkStage++
+        DKVIS_SDK()
+        m.readySince = invalid
+        m.deadline = CreateObject("roTimespan")
+        return
+    end if
+    m.timer.control = "stop"
+    for each directory in m.directories
+        if not DKNP_Cleanup(directory)
+            print "DKVIS|FAIL|Cannot clean cropped textures"
+            m.top.done = true
+            return
+        end if
+        if CreateObject("roFileSystem").Exists(directory)
+            print "DKVIS|FAIL|Cropped textures leaked"
+            m.top.done = true
+            return
+        end if
+    end for
+    for each sdk in [m.sdk, m.gradientSdk, m.shadowSdk, m.shimmerSdk]
+        errors = sdk.callFunc("getErrors")
+        if errors.Count() > 0
+            print "DKVIS|FAIL|" + FormatJson(errors)
+            m.top.done = true
+            return
+        end if
+    end for
+    shimmerUri = m.shimmerSdk.callFunc("visualState").uris[0]
+    if shimmerUri = "" or not CreateObject("roFileSystem").Exists(shimmerUri)
+        print "DKVIS|FAIL|SDK shimmer did not retain a rendered frame lease"
+        m.top.done = true
+        return
+    end if
+    for each sdk in [m.sdk, m.gradientSdk, m.shadowSdk, m.shimmerSdk]
+        sdk.callFunc("dispose")
+    end for
+    m.cancelSdk = DKVIS_SDKView(1024, 1, {
+        type: "container", items: []
+        width: { type: "fixed", value: 64 }, height: { type: "fixed", value: 64 }
+        background: [
+            { type: "nine_patch_image", image_url: "tmp:/nine-source.png", insets: { left: 2, top: 2, right: 2, bottom: 2 } },
+            { type: "gradient", angle: 45, colors: ["#FF0000", "#0000FF"] }
+        ]
+    }, "cancel-sdk")
+    m.cancelTasks = m.cancelSdk.callFunc("visualState").tasks
+    if m.cancelTasks.Count() <> 2
+        print "DKVIS|FAIL|Expected two in-flight visual Tasks"
+        m.top.done = true
+        return
+    end if
+    m.cancelSdk.callFunc("dispose")
+    m.cancelSdk.data = { card: { log_id: "reload-sdk", states: [{ state_id: 0, div: {
+        type: "container", items: []
+        width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 16 }
+        background: [{ type: "nine_patch_image", image_url: "tmp:/nine-source.png", insets: { left: 2, top: 2, right: 2, bottom: 2 } }]
+    } }] } }
+    m.cancelling = true
+    m.deadline = CreateObject("roTimespan")
+    m.timer.control = "start"
+end sub
+
+sub DKVIS_CheckCancelled()
+    state = m.cancelSdk.callFunc("visualState")
+    ready = state.pending = 0 and state.uris.Count() > 0
+    for each task in m.cancelTasks
+        ready = ready and DKL_IsAA(task.response)
+    end for
+    if not ready
+        if m.deadline.TotalMilliseconds() < 30000 then return
+        print "DKVIS|FAIL|Cancelled or reloaded visual Task did not finish"
+        m.timer.control = "stop"
+        m.top.done = true
+        return
+    end if
+    m.timer.control = "stop"
+    m.cancelSdk.callFunc("dispose")
+    fs = CreateObject("roFileSystem")
+    for each file in fs.GetDirectoryListing("tmp:/")
+        if Left(file, 12) = "divkit-nine-" or Left(file, 10) = "dkvvisual_"
+            print "DKVIS|FAIL|SDK visual resource leaked: " + file
+            m.top.done = true
+            return
+        end if
+    end for
+    print "DKVIS|PASS|sdk-nine"
+    print "DKVIS|PASS|sdk-gradient"
+    print "DKVIS|PASS|sdk-shadow"
+    print "DKVIS|PASS|sdk-shimmer-leases"
+    print "DKVIS|PASS|sdk-cancel-reload"
+    m.top.done = true
+end sub
+
+function DKVIS_SDKView(x as integer, scale as integer, div as object, id as string, loadImages = true as boolean) as object
+    sdk = CreateObject("roSGNode", "DKVisualHost")
+    sdk.width = 20
+    sdk.height = 16
+    sdk.options = { scale: scale, autoFocus: false, animations: false, loadImages: loadImages }
+    sdk.translation = [x, 320]
+    m.top.appendChild(sdk)
+    sdk.data = { card: { log_id: id, states: [{ state_id: 0, div: div }] } }
+    return sdk
+end function
+
+sub DKVIS_SDK()
+    if m.sdkStage = 1
+        m.sdk = DKVIS_SDKView(64, 2, {
+            type: "container", items: []
+            width: { type: "fixed", value: 10 }, height: { type: "fixed", value: 8 }
+            border: { corners_radius: { "top-left": 6, "top-right": 2, "bottom-right": 4, "bottom-left": 0 } }
+            background: [{ type: "nine_patch_image", image_url: "tmp:/nine-source.png", insets: { left: 2, top: 2, right: 2, bottom: 2 } }]
+        }, "nine-sdk")
+        m.sdkViews.Push(m.sdk)
+    else if m.sdkStage = 2
+        m.gradientSdk = DKVIS_SDKView(304, 1, {
+            type: "container", items: []
+            width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 16 }
+            background: [{ type: "gradient", angle: 30, colors: ["#FF0000", "#0000FF"] }]
+        }, "gradient-sdk")
+        m.sdkViews.Push(m.gradientSdk)
+    else if m.sdkStage = 4
+        m.shimmerSdk = DKVIS_SDKView(544, 1, {
+            type: "image", image_url: "pkg:/unloaded.png"
+            width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 16 }
+            extensions: [{ id: "shimmer", params: {} }]
+        }, "shimmer-sdk", false)
+        m.sdkViews.Push(m.shimmerSdk)
+    else if m.sdkStage = 3
+        m.shadowSdk = DKVIS_SDKView(784, 1, {
+            type: "container", items: []
+            width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 16 }
+            border: { shadow: {
+                color: "#FF00FF00", alpha: 1, blur: 0
+                offset: { x: { value: -2, unit: "px" }, y: { value: 1, unit: "px" } }
+            } }
+        }, "shadow-sdk")
+        m.sdkViews.Push(m.shadowSdk)
+    end if
+end sub

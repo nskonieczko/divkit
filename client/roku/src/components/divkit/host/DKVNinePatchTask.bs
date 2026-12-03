@@ -1,0 +1,125 @@
+sub init()
+    m.top.functionName = "DKNPT_Run"
+end sub
+
+sub DKNPT_CheckCancelled()
+    if m.top.cancelled then throw { message: "Nine-patch loading cancelled" }
+end sub
+
+function DKNPT_Source(request as object, directory as string) as string
+    url = request.url
+    if not DKL_IsString(url) then throw { message: "Invalid nine-patch URL" }
+    if CreateObject("roRegex", "^https?://", "i").IsMatch(url)
+        transfer = CreateObject("roUrlTransfer")
+        try
+            port = CreateObject("roMessagePort")
+            transfer.SetMessagePort(port)
+            transfer.SetCertificatesFile("common:/certs/ca-bundle.crt")
+            transfer.InitClientCertificates()
+            transfer.RetainBodyOnError(true)
+            transfer.EnableEncodings(true)
+            transfer.SetUrl(url)
+            file = directory + "/source"
+            if not transfer.AsyncGetToFile(file) then throw { message: "Cannot start nine-patch download" }
+            elapsed = CreateObject("roTimespan")
+            while true
+                DKNPT_CheckCancelled()
+                event = Wait(100, port)
+                if type(event) = "roUrlEvent"
+                    code = event.GetResponseCode()
+                    if code < 200 or code >= 300 then throw { message: "Nine-patch HTTP " + code.ToStr() }
+                    return file
+                end if
+                if elapsed.TotalMilliseconds() >= 30000 then throw { message: "Nine-patch download timed out" }
+            end while
+        catch e
+            transfer.AsyncCancel()
+            throw e
+        end try
+    end if
+    if not CreateObject("roRegex", "^(pkg|tmp|cachefs|ext1):/", "i").IsMatch(url) then throw { message: "Unsupported nine-patch URL" }
+    return url
+end function
+
+sub DKNPT_Run()
+    request = m.top.request
+    result = { id: request.id, directory: "", tiles: [], error: "" }
+    try
+        DKNPT_CheckCancelled()
+        result.directory = DKNP_CreateDirectory()
+        source = DKNPT_Source(request, result.directory)
+        fs = CreateObject("roFileSystem")
+        stat = fs.Stat(source)
+        if stat.type <> "file" then throw { message: "Nine-patch source is absent" }
+        if stat.size > 25165824 then throw { message: "Nine-patch source exceeds 24 MiB" }
+        DKNPT_CheckCancelled()
+        bitmap = CreateObject("roBitmap", source)
+        if bitmap = invalid then throw { message: "Cannot decode nine-patch source" }
+        sw = bitmap.GetWidth()
+        sh = bitmap.GetHeight()
+        if sh <= 0 or sw <= 0 then throw { message: "Invalid nine-patch source dimensions" }
+        if sw > 16777216.0 / sh then throw { message: "Nine-patch source exceeds 16 megapixels" }
+        tiles = DKNP_Slices(sw, sh, DKL_Num(request.width), DKL_Num(request.height), request.insets, DKL_Num(request.scale))
+        for each tile in tiles
+            DKNPT_CheckCancelled()
+            png = bitmap.GetPng(CInt(tile.sx), CInt(tile.sy), CInt(tile.sw), CInt(tile.sh))
+            tile.uri = result.directory + "/tile-" + tile.index.ToStr() + ".png"
+            if png = invalid then throw { message: "Cannot crop nine-patch source" }
+            if not png.WriteFile(tile.uri) then throw { message: "Cannot write nine-patch slice" }
+            result.tiles.Push(tile)
+        end for
+        DKNPT_Round(result, request)
+        DKNPT_CheckCancelled()
+    catch e
+        result.error = "Nine-patch loading failed"
+        if DKL_IsAA(e) and DKL_IsString(e.message) then result.error = e.message
+        if DKNP_Cleanup(result.directory)
+            result.directory = ""
+        else
+            result.error += "; cannot release nine-patch resources"
+        end if
+        result.tiles = []
+    end try
+    m.top.response = result
+end sub
+
+' Bake alpha into a single output image: Roku's non-OpenGL renderer ignores MaskGroup.
+sub DKNPT_Round(result as object, request as object)
+    radii = DKL_Get(request, "radii")
+    if not DKL_IsAA(radii) then return
+    rounded = false
+    for each name in ["tl", "tr", "br", "bl"]
+        if DKL_NumField(radii, name, 0) > 0 then rounded = true
+    end for
+    if not rounded then return
+    prepared = DKVP_Prepare({ kind: "mask", width: request.width, height: request.height, radii: radii })
+    if not prepared.ok then throw { message: prepared.error }
+    w = prepared.rasterWidth
+    h = prepared.rasterHeight
+    canvas = CreateObject("roBitmap", { width: w, height: h, AlphaEnable: true })
+    if canvas = invalid then throw { message: "Cannot allocate rounded nine-patch bitmap" }
+    canvas.Clear(0)
+    for each tile in result.tiles
+        DKNPT_CheckCancelled()
+        bitmap = CreateObject("roBitmap", tile.uri)
+        if bitmap = invalid then throw { message: "Cannot decode nine-patch slice" }
+        region = CreateObject("roRegion", bitmap, 0, 0, CInt(tile.sw), CInt(tile.sh))
+        region.SetScaleMode(1)
+        if not canvas.DrawScaledObject(tile.x, tile.y, tile.width / tile.sw, tile.height / tile.sh, region) then throw { message: "Cannot composite nine-patch slice" }
+    end for
+    pixels = canvas.GetByteArray(0, 0, w, h)
+    for y = 0 to h - 1
+        DKNPT_CheckCancelled()
+        for x = 0 to w - 1
+            i = (y * w + x) * 4
+            pixels[i + 3] = Int(pixels[i + 3] * DKVP_Coverage(prepared, x, y) + 0.5)
+            if pixels[i + 3] = 0
+                pixels[i] = 0 : pixels[i + 1] = 0 : pixels[i + 2] = 0
+            end if
+        end for
+    end for
+    DKNPT_CheckCancelled()
+    uri = result.directory + "/rounded.png"
+    if not DKVG_Png(pixels, w, h).WriteFile(uri) then throw { message: "Cannot write rounded nine-patch bitmap" }
+    result.tiles = [{ index: 4, sx: 0, sy: 0, sw: w, sh: h, x: 0, y: 0, width: request.width, height: request.height, uri: uri }]
+end sub

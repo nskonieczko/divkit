@@ -10,7 +10,9 @@ sub init()
         resolveDiv: DKVH_ResolveTooltip, onExtension: DKVH_Extension,
         prepareDiv: DKVH_PrepareDiv, syncRecord: DKVH_SyncRecord, detachRecord: DKVH_DetachRecord,
         onExtensionKey: DKVH_ExtensionKey, evaluateExtension: DKVH_EvaluateExtension,
-        flushExtensions: DKVH_FlushExtensions, loadExtensionJson: DKVH_LoadExtensionJson
+        flushExtensions: DKVH_FlushExtensions, loadExtensionJson: DKVH_LoadExtensionJson,
+        renderShimmer: DKVH_RenderShimmer, cancelShimmer: DKVH_CancelShimmer,
+        shimmerPresented: DKVH_ShimmerPresented, releaseShimmer: DKVH_ReleaseShimmer
     }
     m.host.requests = DK_Dict()
     m.host.nextRequest = 0
@@ -31,6 +33,46 @@ sub init()
     m.top.appendChild(m.tickTimer)
     m.host.renderTimer = m.renderTimer
     m.elapsed = CreateObject("roTimespan")
+end sub
+
+function DKVH_RenderShimmer(job as object, path as string, requestId as integer) as boolean
+    r = m.renderer
+    if r = invalid then return false
+    rec = r.nodes[path]
+    if rec = invalid then return false
+    completion = { path: path, requestId: requestId, handler: DKVH_ShimmerResponse }
+    id = DKV_StartVisual(r, r.root, job, 0, 0, rec.uid, "shimmer", completion)
+    return id <> invalid
+end function
+
+function DKVH_ShimmerResponse(r as object, entry as object, response as object) as boolean
+    return DKX_ShimmerLoaded(r, entry.completion.path, entry.completion.requestId, response.uri, response.error)
+end function
+
+sub DKVH_CancelShimmer(path as string, requestId as integer)
+    DKVH_ClearShimmers(m.renderer, path, invalid, requestId)
+end sub
+
+sub DKVH_ShimmerPresented(path as string, requestId as integer)
+    DKVH_ClearShimmers(m.renderer, path, requestId, invalid)
+end sub
+
+sub DKVH_ReleaseShimmer(path as string)
+    DKVH_ClearShimmers(m.renderer, path, invalid, invalid)
+end sub
+
+sub DKVH_ClearShimmers(r as dynamic, path as string, exceptId as dynamic, onlyId as dynamic)
+    if r = invalid then return
+    if not DKL_IsAA(r.visuals) then return
+    for each id in r.visuals.Keys()
+        entry = r.visuals[id]
+        if entry.kind = "shimmer" and DKL_IsAA(entry.completion)
+            completion = entry.completion
+            if completion.path = path and (exceptId = invalid or completion.requestId <> exceptId) and (onlyId = invalid or completion.requestId = onlyId)
+                DKV_CancelVisual(r, id)
+            end if
+        end if
+    end for
 end sub
 
 sub onJsonChanged()

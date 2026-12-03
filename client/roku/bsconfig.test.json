@@ -7,7 +7,11 @@
     { "src": "components/divkit/render/DKX*.bs", "dest": "source/tests/render/dkx" },
     "components/divkit/host/DKVGifTask.xml",
     "components/divkit/host/DKVGifTask.bs",
-    "components/divkit/render/DKVGifDecoder.bs"
+    "components/divkit/render/DKVGifDecoder.bs",
+    "components/divkit/render/DKVPixel*.bs",
+    "components/divkit/render/DKXShimmer*.bs",
+    "components/divkit/host/DKVVisualTask.*",
+    "components/divkit/host/DKVNinePatchTask.*"
   ],
   "stagingDir": "build/unit",
   "retainStagingDir": true,
