@@ -8,8 +8,16 @@
 function DKV_Easing(name as dynamic) as string
     if name = "linear" then return "linear"
     if name = "ease_in" then return "inCubic"
-    if name = "ease_out" or name = "spring" then return "outCubic"
+    if name = "ease_out" then return "outCubic"
+    if name = "ease" or name = "spring" then return name
     return "inOutCubic"
+end function
+
+function DKV_EaseProgress(name as dynamic, progress as dynamic) as dynamic
+    if name = "inCubic" then name = "ease_in"
+    if name = "outCubic" then name = "ease_out"
+    if name = "inOutCubic" then name = "ease_in_out"
+    return DK_Ease(progress, name)
 end function
 
 sub DKV_StopAnim(r as object, key as string)
@@ -25,22 +33,40 @@ end sub
 ' Starts an interpolation of node.field from `fromV` to `toV` (numbers or [x, y] vectors).
 function DKV_StartAnim(r as object, key as string, node as object, field as string, fromV as dynamic, toV as dynamic, duration as dynamic, delay as dynamic, easing as string, info as dynamic) as object
     DKV_StopAnim(r, key)
+    if duration <= 0 and delay <= 0
+        node.setField(field, toV)
+        return invalid
+    end if
     if node.id = "" or node.id = invalid
         r.uidCounter = r.uidCounter + 1
         node.id = "dka" + r.uidCounter.ToStr()
     end if
     if duration <= 0 then duration = 0.001
-    anim = DKV_NewNode("Animation", { id: key, duration: duration, easeFunction: easing, repeat: false })
+    anim = DKV_NewNode("Animation", { id: key, duration: duration, easeFunction: "linear", repeat: false })
     if delay > 0 then anim.delay = delay
     itype = "FloatFieldInterpolator"
     if DKL_IsArray(fromV) then itype = "Vector2DFieldInterpolator"
-    interp = DKV_NewNode(itype, { key: [0.0, 1.0], keyValue: [fromV, toV], fieldToInterp: node.id + "." + field })
+    keys = []
+    values = []
+    ' Sampling also supports DivKit's ease/spring curves, absent from SceneGraph's easing enum.
+    for i = 0 to 120
+        progress = i / 120.0
+        fraction = DKV_EaseProgress(easing, progress)
+        if DKL_IsArray(fromV)
+            value = [fromV[0] + (toV[0] - fromV[0]) * fraction, fromV[1] + (toV[1] - fromV[1]) * fraction]
+        else
+            value = fromV + (toV - fromV) * fraction
+        end if
+        keys.Push(progress)
+        values.Push(value)
+    end for
+    interp = DKV_NewNode(itype, { key: keys, keyValue: values, fieldToInterp: node.id + "." + field })
     anim.appendChild(interp)
     node.setField(field, fromV)
     r.root.appendChild(anim)
     if r.animInfo = invalid then r.animInfo = DKV_Dict()
     if info <> invalid then r.animInfo[key] = info
-    anim.observeField("state", "DKV_OnAnimState")
+    if r.eventNode <> invalid then anim.observeField("state", "DKV_OnAnimState")
     anim.control = "start"
     r.anims[key] = anim
     return anim
@@ -139,17 +165,24 @@ function DKV_RunAppearance(r as object, rec as object, tr as dynamic, isOut as b
             if DKL_IsAA(dd) then dist = DKL_ToPx(ux, DKL_Get(dd, "value", 0), DKL_StrField(dd, "unit", "dp"))
             dx = 0
             dy = 0
+            parentW = r.width
+            parentH = r.height
+            parent = r.nodes[rec.parentPath]
+            if parent <> invalid
+                parentW = parent.w
+                parentH = parent.h
+            end if
             if edge = "left"
                 dx = -rec.x - rec.w
                 if dist <> invalid then dx = -dist
             else if edge = "right"
-                dx = r.width - rec.x
+                dx = parentW - rec.x
                 if dist <> invalid then dx = dist
             else if edge = "top"
                 dy = -rec.y - rec.h
                 if dist <> invalid then dy = -dist
             else
-                dy = r.height - rec.y
+                dy = parentH - rec.y
                 if dist <> invalid then dy = dist
             end if
             off = [baseT[0] + dx, baseT[1] + dy]
@@ -174,7 +207,7 @@ sub DKV_RunTransitionChange(r as object, rec as object, old as object)
     tr = DKL_Get(rec.div, "transition_change")
     for each it in DKV_TransitionItems(tr)
         if DKL_StrField(it, "type") = "change_bounds"
-            dur = DKL_NumField(it, "duration", 300) / 1000.0
+            dur = DKL_NumField(it, "duration", 200) / 1000.0
             delay = DKL_NumField(it, "start_delay", 0) / 1000.0
             target = rec.group.translation
             fromV = [target[0] + old.x - rec.x, target[1] + old.y - rec.y]

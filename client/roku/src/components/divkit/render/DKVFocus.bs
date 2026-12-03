@@ -15,6 +15,7 @@ function DKV_IsFocusable(rec as object) as boolean
     if rec.layout.invisible or rec.w <= 0 or rec.h <= 0 then return false
     div = rec.div
     t = rec.type
+    if t = "text" and DKL_Arr(DKL_Get(rec.ext, "textLinks")).Count() > 0 then return true
     if t = "input" or t = "select" then return DKV_InputEnabled(rec)
     if t = "slider" or t = "switch" then return DKL_BoolField(div, "is_enabled", true)
     if t = "tabs" then return DKV_ItemCount(rec) > 1
@@ -71,7 +72,7 @@ sub DKV_RebuildFocus(r as object)
             if orec <> invalid then DKV_SetFocusedVisual(r, orec, false)
         end if
         if r.options.autoFocus and list.Count() > 0
-            idx = DKL_FirstFocus(DKV_FocusRects(r, list))
+            idx = DKV_FirstFocus(r, list)
             if idx >= 0 then DKV_FocusPath(r, list[idx].path, false)
         end if
     else
@@ -80,9 +81,42 @@ sub DKV_RebuildFocus(r as object)
     end if
 end sub
 
+function DKV_FirstFocus(r as object, list as object) as integer
+    rects = DKV_FocusRects(r, list)
+    visible = []
+    indices = []
+    for i = 0 to rects.Count() - 1
+        candidate = rects[i]
+        selected = true
+        scroller = r.nodes[candidate.scroller]
+        if scroller <> invalid and scroller.type = "pager" and DKV_ItemCount(scroller) > 0
+            page = scroller.layout.children[DKV_CurrentItem(r, scroller)].path
+            selected = candidate.path = page or DKV_IsWithin(r, r.nodes[candidate.path], page)
+        end if
+        if selected and DKV_CandidateVisible(r, candidate)
+            visible.Push(candidate)
+            indices.Push(i)
+        end if
+    end for
+    first = DKL_FirstFocus(visible)
+    if first >= 0 then return indices[first]
+    return DKL_FirstFocus(rects)
+end function
+
 function DKV_FocusRect(r as object, rec as object) as object
     if rec.type = "tabs" then return DKV_TabBarRect(r, rec)
-    return DKV_AbsRect(r, rec)
+    rect = DKV_AbsRect(r, rec)
+    link = DKV_FocusedTextLink(rec)
+    if link <> invalid then return { x: rect.x + link.x, y: rect.y + link.y, w: link.w, h: link.h }
+    return rect
+end function
+
+function DKV_FocusedTextLink(rec as object) as dynamic
+    if rec.type <> "text" then return invalid
+    links = DKL_Arr(DKL_Get(rec.ext, "textLinks"))
+    if links.Count() = 0 then return invalid
+    index = DKL_Clamp(DKL_NumField(rec.ext, "focusedTextLink", 0), 0, links.Count() - 1)
+    return links[index]
 end function
 
 function DKV_FocusRects(r as object, list as object) as object
@@ -154,7 +188,15 @@ sub DKV_SetFocusedVisual(r as object, rec as object, focused as boolean)
     if not DKL_IsAA(fb) then return
     sw = DKL_Max(1, DKL_Round(DKV_Px(r, DKL_NumField(fb, "width", 2))))
     radii = DKL_CornerRadii(DKV_UnitCtx(r), DKL_Get(rec.div, "border"), rec.w, rec.h)
-    DKV_StrokeRect(rec.focusLayer, 0, 0, rec.w, rec.h, DKV_Color(DKL_Get(fb, "color", "#FFFFFFFF")), sw, DKV_IntRadii(radii))
+    link = DKV_FocusedTextLink(rec)
+    if link <> invalid
+        boxes = DKL_Arr(DKL_Get(link, "boxes", [link]))
+        for each fragment in boxes
+            DKV_StrokeRect(rec.focusLayer, fragment.x, fragment.y, fragment.w, fragment.h, DKV_Color(DKL_Get(fb, "color", "#FFFFFFFF")), sw, { tl: 0, tr: 0, br: 0, bl: 0 })
+        end for
+    else
+        DKV_StrokeRect(rec.focusLayer, 0, 0, rec.w, rec.h, DKV_Color(DKL_Get(fb, "color", "#FFFFFFFF")), sw, DKV_IntRadii(radii))
+    end if
 end sub
 
 sub DKV_Speak(r as object, rec as object)
@@ -262,6 +304,10 @@ end sub
 
 ' Handles a remote key; returns true when consumed.
 function DKV_HandleKey(r as object, key as string, press as boolean) as boolean
+    if r = invalid then return false
+    if DKV_HasFn(r.host, "onExtensionKey")
+        if r.host.onExtensionKey(key, press) then return true
+    end if
     if r.dialog <> invalid then return false
     if not press
         if key = "OK" then return DKV_OkReleased(r)
@@ -336,6 +382,11 @@ end function
 
 ' OK on the focused element.
 sub DKV_Activate(r as object, rec as object)
+    link = DKV_FocusedTextLink(rec)
+    if link <> invalid
+        DKV_FireActions(r, link.actions, rec.path, "tap")
+        return
+    end if
     t = rec.type
     if t = "switch"
         DKV_ToggleSwitch(r, rec)
@@ -392,7 +443,7 @@ function DKV_MoveFocus(r as object, dir as string) as boolean
     rec = DKV_FocusedRecord(r)
     if rec = invalid
         if r.focusables.Count() > 0
-            idx = DKL_FirstFocus(DKV_FocusRects(r, r.focusables))
+            idx = DKV_FirstFocus(r, r.focusables)
             DKV_FocusPath(r, r.focusables[idx].path)
             return true
         end if
@@ -404,7 +455,9 @@ function DKV_MoveFocus(r as object, dir as string) as boolean
     if horizontal and r.options.rtl and (rec.type = "tabs" or rec.type = "gallery" or rec.type = "pager") then delta = -delta
 
     ' Element specific handling.
-    if rec.type = "slider" and horizontal
+    if rec.type = "text" and DKV_MoveTextLink(r, rec, dir)
+        return true
+    else if rec.type = "slider" and horizontal
         if DKV_SliderKey(r, rec, dir) then return true
     else if rec.type = "tabs" and horizontal
         cur = DKV_CurrentItem(r, rec)
@@ -446,6 +499,24 @@ function DKV_MoveFocus(r as object, dir as string) as boolean
             DKV_FocusPath(r, inner[idx].path)
             return true
         end if
+        scroller = r.nodes[myScroller]
+        if scroller <> invalid and scroller.type = "pager" and scroller.layout.scroll.infinite and horizontal <> scroller.layout.scroll.vertical
+            stepItem = 1
+            if dir = "left" or dir = "up" then stepItem = -1
+            if horizontal and r.options.rtl then stepItem = -stepItem
+            count = DKV_ItemCount(scroller)
+            if count > 1
+                targetItem = ((DKV_CurrentItem(r, scroller) + stepItem) mod count + count) mod count
+                pagePath = scroller.layout.children[targetItem].path
+                for each candidate in rects
+                    if candidate.path = pagePath or DKV_IsWithin(r, r.nodes[candidate.path], pagePath)
+                        DKV_SetCurrentItem(r, scroller, DKV_CurrentItem(r, scroller) + stepItem, true)
+                        DKV_FocusPath(r, candidate.path)
+                        return true
+                    end if
+                end for
+            end if
+        end if
     end if
     ' 2. Anywhere else among candidates visible inside their scrollers.
     outer = []
@@ -460,6 +531,18 @@ function DKV_MoveFocus(r as object, dir as string) as boolean
         return true
     end if
     return DKV_ScrollRootBy(r, dir)
+end function
+
+function DKV_MoveTextLink(r as object, rec as object, dir as string) as boolean
+    links = DKL_Arr(DKL_Get(rec.ext, "textLinks"))
+    current = DKV_FocusedTextLink(rec)
+    if current = invalid or links.Count() < 2 then return false
+    nextLink = DKL_FindNextFocus(links, current, dir)
+    if nextLink < 0 then return false
+    rec.ext.focusedTextLink = nextLink
+    DKV_SetFocusedVisual(r, rec, true)
+    DKV_RevealRecord(r, rec, true)
+    return true
 end function
 
 ' A candidate inside a scroller must intersect that scroller's viewport.
