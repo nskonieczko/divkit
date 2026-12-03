@@ -40,6 +40,21 @@ namespace tests
         end function
 
         @describe("Network actions")
+        @it("retains URL download callbacks and resolves their expressions on completion")
+        function _()
+            c = m.networkCard()
+            host = { actions: [], viewAction: sub(action as object, path as string)
+                m.actions.Push(action)
+            end sub }
+            c.host = host
+            c.handleAction({ url: "div-action://download?url=https%3A%2F%2Fexample.test%2Fpatch", download_callbacks: { on_success_actions: [{ typed: { type: "set_variable", variable_name: "status", value: { type: "integer", value: "@{status + 1}" } } }] } }, "0")
+            c.setVariable("status", 5)
+            m.assertEqual(host.actions[0].url, "https://example.test/patch")
+            m.assertTrue(DKR_CompleteRequest(c, host.actions[0], "0", { status: 200, body: `{"changes":[{"id":"target","items":[{"type":"separator"}]}]}` }))
+            m.assertEqual(c.getVariable("status").v, 6&)
+            m.assertEqual(c.getErrors(), [])
+        end function
+
         @it("serializes the target's visible variables and preserves explicit content type")
         function _()
             c = m.networkCard()

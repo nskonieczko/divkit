@@ -64,6 +64,10 @@ sub DKR_Action(c as object, raw as object, source as object)
     end if
     kind = typed.type
     if a.payload <> invalid then typed.payload = a.payload
+    if kind = "download" and DK_IsDict(a.download_callbacks)
+        if typed.on_success_actions = invalid then typed.on_success_actions = a.download_callbacks.on_success_actions
+        if typed.on_fail_actions = invalid then typed.on_fail_actions = a.download_callbacks.on_fail_actions
+    end if
     viewKind = kind = "scroll_to" or kind = "scroll_by" or kind = "video" or kind = "focus_element" or kind = "set_cursor_position" or kind = "submit" or kind = "show_tooltip" or kind = "hide_tooltip" or kind = "animator_start" or kind = "animator_stop" or kind = "extension_action" or kind = "clear_focus"
     scoped = false
     if DK_IsString(a.scope_id)
