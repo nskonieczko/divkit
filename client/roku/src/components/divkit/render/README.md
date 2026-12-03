@@ -1,0 +1,108 @@
+# DivKit Roku renderer (`DKV_*`)
+
+Renders an already **resolved** div tree (templates applied, display properties evaluated) into
+SceneGraph nodes. Layout is computed by the pure engine in `source/divkit/layout` (`DKL_*`).
+Nodes are reused across renders by `__path` (falls back to `<parent path>/<index>`).
+
+## Script dependencies (in this order, all in one component scope)
+
+```
+pkg:/source/divkit/layout/DKLCommon.bs
+pkg:/source/divkit/layout/DKLContext.bs
+pkg:/source/divkit/layout/DKLFocus.bs
+pkg:/source/divkit/layout/DKLLayout.bs
+pkg:/components/divkit/render/DKVCore.bs
+pkg:/components/divkit/render/DKVShapes.bs
+pkg:/components/divkit/render/DKVText.bs
+pkg:/components/divkit/render/DKVCollections.bs
+pkg:/components/divkit/render/DKVMedia.bs
+pkg:/components/divkit/render/DKVInputs.bs
+pkg:/components/divkit/render/DKVFocus.bs
+pkg:/components/divkit/render/DKVAnim.bs
+pkg:/components/divkit/render/DKVOverlay.bs
+```
+
+Assets: `pkg:/components/divkit/render/assets/*.png` (rounded masks, circles, shadow), generated
+by `test-runners/render/gen-assets.js`.
+
+**Important:** the including component must keep the renderer state in `m.dkv`; SceneGraph
+observer callbacks (`DKV_On*`: timers, poster loads, animations, dialogs, video) look it up there.
+
+## Library API
+
+| Call | Description |
+| --- | --- |
+| `r = DKV_Create(parent, host, options)` | Creates the state and appends its root Group to `parent`. Assign `m.dkv = r`. |
+| `DKV_Render(r, tree)` | Renders / updates the resolved root div. |
+| `DKV_Relayout(r)` / `DKV_RequestRelayout(r)` | Re-render the current tree now / on the next tick. |
+| `DKV_SetSize(r, w, h)` | Viewport size in px (call `DKV_Relayout` afterwards). |
+| `DKV_HandleKey(r, key, press) as boolean` | Remote keys: D-pad focus navigation, `OK` (tap, long press, double tap), `options` (longtap), `back` (close top tooltip), `play`. |
+| `DKV_ViewAction(r, name, args) as boolean` | See below. |
+| `DKV_AccessibilityTree(r)` | `[{ path, id, type, role, text, rect, focusable, focused, children }]`. |
+| `DKV_Stats(r)` | `{ records, types, width, height, sgNodes, focusables }`. |
+| `DKV_FocusPath(r, path)` / `DKV_ClearFocus(r)` | Focus control. `r.focusPath` holds the current path. |
+| `DKV_Destroy(r)` | Stops media / timers and removes all nodes. |
+
+### View actions (`DKV_ViewAction(r, name, args)`)
+
+`args.id` is the div `id`; `animated` defaults to true.
+
+- `scroll_to` `{ id, destination: { type: index|offset|start|end, value | item_index }, animated }`
+- `scroll_by` `{ id, item_count, offset, overflow: clamp|ring, animated }`
+- `set_current_item` `{ id, item }`, `set_next_item` / `set_previous_item` `{ id, step, overflow }`
+  (gallery, pager, tabs)
+- `focus_element` `{ id }`, `clear_focus`
+- `video` `{ id, action: start|pause|stop }`
+- `show_tooltip` `{ id, multiple }`, `hide_tooltip` `{ id }`
+- `relayout`
+
+### Options (`DKV_Create` third argument)
+
+`width` (1920), `height` (1080), `scale` (1.5 px per dp), `fontScale` (1.0), `rtl` (false),
+`fonts` (`{ "<family>": "pkg:/x.ttf" | { light, regular, medium, bold }, default: ... }`),
+`autoFocus` (true), `defaultFocusBorder` (`{ color, width }`), `disableMedia`, `loadImages` (true),
+`animations` (true), `audioGuide` (false; speaks focused elements via `roAudioGuide`),
+`visibilityInterval` (0.25 s), `longPressDuration` (0.5 s), `doubleTapInterval` (0.3 s),
+`sliderSteps` (20).
+
+### Host interface (AA of functions, all optional; called with `m` = host)
+
+```brightscript
+host.onActions(actions as object, path as string, kind as string)
+    ' kind: tap | longtap | doubletap | focus | blur | visibility | disappear | selected (pager
+    '       item selected_actions) | enter (input enter_key_actions) | slider_press_start |
+    '       slider_press_end | tooltip_outside | video_resume | video_pause | video_buffering |
+    '       video_end | video_fatal
+    ' actions are passed raw (as found in the resolved div) for execution-time evaluation.
+host.setVariable(name as string, value as dynamic)   ' slider, switch, input, select, video elapsed time
+host.getVariable(name as string) as dynamic          ' current values for slider / switch / input / select
+host.onViewEvent(name as string, path as string, data as dynamic)
+    ' focus, scroll, gallery_item / pager_item / tabs_item, tab_selected, tooltip_shown,
+    ' tooltip_hidden, dialog_open, dialog_close, image_loaded, image_failed, video_state
+host.createCustom(div as object, width, height) as object   ' roSGNode or invalid (renders `items`)
+host.updateCustom(node as object, div as object, width, height)
+host.resolveDiv(div as object, path as string) as object    ' resolves raw tooltip divs on show
+```
+
+Without `setVariable` the renderer stores values in `r.variables` and re-renders itself.
+
+## `DKRenderer` component
+
+`DKRenderer.xml` (extends Group) wraps the library:
+
+- fields: `options` (assocarray, set before the first tree), `tree` (assocarray, renders on set),
+  `viewAction` (`{ name, args }`), `customFactory` (node with `createCustom({div,width,height})` /
+  `updateCustom({node,div,width,height})` functions), output `event`
+  (`{ type: "actions", actions, path, kind }` | `{ type: "variable", name, value }` |
+  `{ type: "view", name, path, data }`) and `focusedPath`.
+- `callFunc`: `render(tree)` → stats, `handleKey({ key, press })`, `viewActionCall({ name, args })`,
+  `accessibilityTree()`, `getStats()`; `onKeyEvent` forwards keys when it has focus.
+
+## Rendering approach notes
+
+- Roku Rectangles have no corner radius: rounded fills/strokes use generated 9-patch-like mask
+  PNGs tinted with `blendColor`; gradients are drawn as rectangle slices that follow rounded
+  corners (linear axis gradients); radial / angled gradients are approximated with slices.
+- `clip_to_bounds` uses `Group.clippingRect` (rectangular).
+- Inputs use `StandardKeyboardDialog` (fallback `KeyboardDialog`), selects use a dialog list.
+- Base64 / data-url previews are decoded to `tmp:/` and shown until the image / video is ready.

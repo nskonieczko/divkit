@@ -1,0 +1,242 @@
+' DivKit SceneGraph renderer: animations (transitions, action animations, fades).
+'
+' Every animation is an Animation node with one Float/Vector2D interpolator appended to r.root;
+' targets are addressed by unique node ids ("dknN"). r.anims[key] holds the running Animation,
+' r.animInfo[key] optional completion info ({ uid, out: true } destroys a record that ran its
+' transition_out).
+
+function DKV_Easing(name as dynamic) as string
+    if name = "linear" then return "linear"
+    if name = "ease_in" then return "inCubic"
+    if name = "ease_out" or name = "spring" then return "outCubic"
+    return "inOutCubic"
+end function
+
+sub DKV_StopAnim(r as object, key as string)
+    a = r.anims[key]
+    if a = invalid then return
+    a.unobserveField("state")
+    a.control = "stop"
+    if a.getParent() <> invalid then a.getParent().removeChild(a)
+    r.anims.Delete(key)
+    if r.animInfo <> invalid then r.animInfo.Delete(key)
+end sub
+
+' Starts an interpolation of node.field from `fromV` to `toV` (numbers or [x, y] vectors).
+function DKV_StartAnim(r as object, key as string, node as object, field as string, fromV as dynamic, toV as dynamic, duration as dynamic, delay as dynamic, easing as string, info as dynamic) as object
+    DKV_StopAnim(r, key)
+    if node.id = "" or node.id = invalid
+        r.uidCounter = r.uidCounter + 1
+        node.id = "dka" + r.uidCounter.ToStr()
+    end if
+    if duration <= 0 then duration = 0.001
+    anim = DKV_NewNode("Animation", { id: key, duration: duration, easeFunction: easing, repeat: false })
+    if delay > 0 then anim.delay = delay
+    itype = "FloatFieldInterpolator"
+    if DKL_IsArray(fromV) then itype = "Vector2DFieldInterpolator"
+    interp = DKV_NewNode(itype, { key: [0.0, 1.0], keyValue: [fromV, toV], fieldToInterp: node.id + "." + field })
+    anim.appendChild(interp)
+    node.setField(field, fromV)
+    r.root.appendChild(anim)
+    if r.animInfo = invalid then r.animInfo = DKV_Dict()
+    if info <> invalid then r.animInfo[key] = info
+    anim.observeField("state", "DKV_OnAnimState")
+    anim.control = "start"
+    r.anims[key] = anim
+    return anim
+end function
+
+sub DKV_OnAnimState(event as object)
+    r = m.dkv
+    if r = invalid then return
+    if event.getData() <> "stopped" then return
+    anim = event.getRoSGNode()
+    key = anim.id
+    info = invalid
+    if r.animInfo <> invalid then info = r.animInfo[key]
+    if r.anims[key] <> invalid and r.anims[key].isSameNode(anim)
+        r.anims.Delete(key)
+        if r.animInfo <> invalid then r.animInfo.Delete(key)
+    end if
+    anim.unobserveField("state")
+    if anim.getParent() <> invalid then anim.getParent().removeChild(anim)
+    if info <> invalid and info.out = true
+        rec = r.uids[info.uid]
+        if rec <> invalid and rec.removing then DKV_DestroyRecord(r, rec)
+    end if
+end sub
+
+sub DKV_Fade(r as object, rec as object, node as object, fromA as dynamic, toA as dynamic, duration as dynamic, delay as dynamic, kind as string)
+    DKV_StartAnim(r, rec.uid + ":" + kind, node, "opacity", fromA, toA, duration, delay, "outCubic", invalid)
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Transitions (div-appearance-transition / div-change-transition)
+
+function DKV_TransitionItems(tr as dynamic) as object
+    if not DKL_IsAA(tr) then return []
+    if DKL_StrField(tr, "type") = "set"
+        out = []
+        for each it in DKL_Arr(DKL_Get(tr, "items"))
+            for each x in DKV_TransitionItems(it)
+                out.Push(x)
+            end for
+        end for
+        return out
+    end if
+    return [tr]
+end function
+
+' Runs transition_in for a new record. Returns true when an animation started.
+function DKV_RunTransitionIn(r as object, rec as object) as boolean
+    return DKV_RunAppearance(r, rec, DKL_Get(rec.div, "transition_in"), false)
+end function
+
+function DKV_RunTransitionOut(r as object, rec as object) as boolean
+    if rec.group.getParent() = invalid then return false
+    return DKV_RunAppearance(r, rec, DKL_Get(rec.div, "transition_out"), true)
+end function
+
+function DKV_RunAppearance(r as object, rec as object, tr as dynamic, isOut as boolean) as boolean
+    items = DKV_TransitionItems(tr)
+    if items.Count() = 0 then return false
+    g = rec.group
+    baseOpacity = g.opacity
+    baseT = g.translation
+    longest = -1.0
+    longestKey = ""
+    i = 0
+    ux = DKV_UnitCtx(r)
+    for each it in items
+        t = DKL_StrField(it, "type")
+        dur = DKL_NumField(it, "duration", 200) / 1000.0
+        delay = DKL_NumField(it, "start_delay", 0) / 1000.0
+        easing = DKV_Easing(DKL_Get(it, "interpolator", "ease_in_out"))
+        key = rec.uid + ":tr" + i.ToStr()
+        i = i + 1
+        info = invalid
+        if isOut then info = { uid: rec.uid, out: false }
+        a = invalid
+        if t = "fade"
+            alpha = DKL_NumField(it, "alpha", 0)
+            if isOut
+                a = DKV_StartAnim(r, key, g, "opacity", baseOpacity, baseOpacity * alpha, dur, delay, easing, info)
+            else
+                a = DKV_StartAnim(r, key, g, "opacity", baseOpacity * alpha, baseOpacity, dur, delay, easing, info)
+            end if
+        else if t = "scale"
+            s = DKL_NumField(it, "scale", 0)
+            g.scaleRotateCenter = [rec.w * DKL_NumField(it, "pivot_x", 0.5), rec.h * DKL_NumField(it, "pivot_y", 0.5)]
+            if isOut
+                a = DKV_StartAnim(r, key, g, "scale", [1.0, 1.0], [s, s], dur, delay, easing, info)
+            else
+                a = DKV_StartAnim(r, key, g, "scale", [s, s], [1.0, 1.0], dur, delay, easing, info)
+            end if
+        else if t = "slide"
+            edge = DKL_StrField(it, "edge", "bottom")
+            dist = invalid
+            dd = DKL_Get(it, "distance")
+            if DKL_IsAA(dd) then dist = DKL_ToPx(ux, DKL_Get(dd, "value", 0), DKL_StrField(dd, "unit", "dp"))
+            dx = 0
+            dy = 0
+            if edge = "left"
+                dx = -rec.x - rec.w
+                if dist <> invalid then dx = -dist
+            else if edge = "right"
+                dx = r.width - rec.x
+                if dist <> invalid then dx = dist
+            else if edge = "top"
+                dy = -rec.y - rec.h
+                if dist <> invalid then dy = -dist
+            else
+                dy = r.height - rec.y
+                if dist <> invalid then dy = dist
+            end if
+            off = [baseT[0] + dx, baseT[1] + dy]
+            if isOut
+                a = DKV_StartAnim(r, key, g, "translation", baseT, off, dur, delay, easing, info)
+            else
+                a = DKV_StartAnim(r, key, g, "translation", off, baseT, dur, delay, easing, info)
+            end if
+        end if
+        if a <> invalid and dur + delay > longest
+            longest = dur + delay
+            longestKey = key
+        end if
+    end for
+    if longestKey = "" then return false
+    if isOut then r.animInfo[longestKey] = { uid: rec.uid, out: true }
+    return true
+end function
+
+' transition_change: animates the position change of an existing record.
+sub DKV_RunTransitionChange(r as object, rec as object, old as object)
+    tr = DKL_Get(rec.div, "transition_change")
+    for each it in DKV_TransitionItems(tr)
+        if DKL_StrField(it, "type") = "change_bounds"
+            dur = DKL_NumField(it, "duration", 300) / 1000.0
+            delay = DKL_NumField(it, "start_delay", 0) / 1000.0
+            target = rec.group.translation
+            fromV = [target[0] + old.x - rec.x, target[1] + old.y - rec.y]
+            DKV_StartAnim(r, rec.uid + ":chg", rec.group, "translation", fromV, target, dur, delay, DKV_Easing(DKL_Get(it, "interpolator", "ease_in_out")), invalid)
+            return
+        end if
+    end for
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Action animation (press feedback)
+
+function DKV_PressAnimations(div as object) as object
+    a = DKL_Get(div, "action_animation")
+    if not DKL_IsAA(a) then a = { name: "fade", start_value: 1.0, end_value: 0.6, duration: 100 }
+    name = DKL_StrField(a, "name", "fade")
+    if name = "set"
+        out = []
+        for each it in DKL_Arr(DKL_Get(a, "items"))
+            for each x in DKV_PressAnimations({ action_animation: it })
+                out.Push(x)
+            end for
+        end for
+        return out
+    end if
+    if name = "native" then return [{ name: "fade", start_value: 1.0, end_value: 0.6, duration: 100 }]
+    if name = "no_animation" then return []
+    return [a]
+end function
+
+sub DKV_ActionAnimation(r as object, rec as object, pressed as boolean)
+    if not r.options.animations then return
+    div = rec.div
+    if not (DKV_HasActions(div, "actions") or DKV_HasActions(div, "longtap_actions") or DKV_HasActions(div, "doubletap_actions")) then return
+    g = rec.group
+    baseOpacity = DKL_Clamp(DKL_NumField(div, "alpha", 1.0), 0, 1)
+    i = 0
+    for each a in DKV_PressAnimations(div)
+        name = DKL_StrField(a, "name", "fade")
+        dur = DKL_NumField(a, "duration", 300) / 1000.0
+        easing = DKV_Easing(DKL_Get(a, "interpolator", "ease_in_out"))
+        key = rec.uid + ":press" + i.ToStr()
+        i = i + 1
+        if name = "fade"
+            sv = DKL_NumField(a, "start_value", 1.0)
+            ev = DKL_NumField(a, "end_value", 0.6)
+            if pressed
+                DKV_StartAnim(r, key, g, "opacity", baseOpacity * sv, baseOpacity * ev, dur, 0, easing, invalid)
+            else
+                DKV_StartAnim(r, key, g, "opacity", g.opacity, baseOpacity, dur, 0, easing, invalid)
+            end if
+        else if name = "scale"
+            sv = DKL_NumField(a, "start_value", 1.0)
+            ev = DKL_NumField(a, "end_value", 0.95)
+            g.scaleRotateCenter = [rec.w / 2.0, rec.h / 2.0]
+            if pressed
+                rec.pressScale = true
+                DKV_StartAnim(r, key, g, "scale", [sv, sv], [ev, ev], dur, 0, easing, invalid)
+            else
+                rec.pressScale = invalid
+                DKV_StartAnim(r, key, g, "scale", g.scale, [1.0, 1.0], dur, 0, easing, invalid)
+            end if
+        end if
+    end for
+end sub

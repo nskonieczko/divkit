@@ -1,0 +1,304 @@
+' DivKit SceneGraph renderer: image, gif-image and video.
+
+' ---------------------------------------------------------------------------------------------
+' div-image / div-gif-image
+
+sub DKV_UpdateImage(r as object, rec as object)
+    div = rec.div
+    ln = rec.layout
+    url = DKL_Get(div, "image_url")
+    if rec.type = "gif" then url = DKL_Get(div, "gif_url")
+    if not DKL_IsString(url) then url = ""
+    layer = DKV_TypeLayer(rec)
+    ext = rec.ext
+    if ext.poster = invalid or ext.url <> url
+        DKV_ClearGroup(layer)
+        ext.url = url
+        ext.loaded = false
+        ext.placeholder = DKV_NewNode("Group")
+        layer.appendChild(ext.placeholder)
+        ext.preview = invalid
+        prevUri = DKV_PreviewUri(r, DKL_Get(div, "preview"), rec.uid)
+        if prevUri = "" and rec.type = "gif" then prevUri = DKV_PreviewUri(r, DKL_Get(div, "preview_url"), rec.uid)
+        if prevUri <> ""
+            ext.preview = DKV_NewNode("Poster", { uri: prevUri, loadDisplayMode: "scaleToFill" })
+            layer.appendChild(ext.preview)
+        end if
+        ext.poster = DKV_NewNode("Poster", { id: rec.uid + "_img", loadDisplayMode: "scaleToFill", visible: false })
+        if r.options.loadImages then ext.poster.observeField("loadStatus", "DKV_OnPosterStatus")
+        layer.appendChild(ext.poster)
+        if url <> "" and r.options.loadImages then ext.poster.uri = url
+    end if
+    ' Placeholder
+    DKV_ClearGroup(ext.placeholder)
+    if not ext.loaded
+        ph = DKL_Get(div, "placeholder_color", "#14000000")
+        radii = DKL_CornerRadii(DKV_UnitCtx(r), DKL_Get(div, "border"), rec.w, rec.h)
+        DKV_FillRounded(ext.placeholder, 0, 0, rec.w, rec.h, DKV_Color(ph), radii)
+    end if
+    if ext.preview <> invalid
+        ext.preview.width = rec.w
+        ext.preview.height = rec.h
+        ext.preview.visible = not ext.loaded
+    end if
+    tint = DKL_Get(div, "tint_color")
+    if tint <> invalid
+        ext.poster.blendColor = DKV_SplitAlpha(DKV_Color(tint)).rgb
+    else
+        ext.poster.blendColor = &hFFFFFFFF
+    end if
+    if ext.loaded then DKV_PlaceImage(r, rec)
+end sub
+
+sub DKV_OnPosterStatus(event as object)
+    r = m.dkv
+    if r = invalid then return
+    node = event.getRoSGNode()
+    uid = node.id
+    if Right(uid, 4) = "_img" then uid = Left(uid, Len(uid) - 4)
+    rec = r.uids[uid]
+    if rec = invalid then return
+    status = event.getData()
+    if status = "ready"
+        DKV_OnImageLoaded(r, rec)
+    else if status = "failed"
+        DKV_ViewEvent(r, "image_failed", rec.path, { url: rec.ext.url })
+    end if
+end sub
+
+sub DKV_OnImageLoaded(r as object, rec as object)
+    ext = rec.ext
+    p = ext.poster
+    ext.loaded = true
+    bw = p.bitmapWidth
+    bh = p.bitmapHeight
+    ext.bitmap = { w: bw, h: bh }
+    DKV_ClearGroup(ext.placeholder)
+    known = r.imageSizes[ext.url]
+    if known = invalid and bw > 0 and bh > 0
+        r.imageSizes[ext.url] = { w: bw * r.options.scale, h: bh * r.options.scale }
+        ws = DKL_Get(rec.div, "width")
+        hs = DKL_Get(rec.div, "height")
+        if DKL_StrField(ws, "type") = "wrap_content" or hs = invalid or DKL_StrField(hs, "type") = "wrap_content" then DKV_RequestRelayout(r)
+    end if
+    DKV_PlaceImage(r, rec)
+    anim = DKL_Get(rec.div, "appearance_animation")
+    if DKL_IsAA(anim) and r.options.animations
+        dur = DKL_NumField(anim, "duration", 300) / 1000.0
+        DKV_Fade(r, rec, p, DKL_NumField(anim, "alpha", 0), 1.0, dur, DKL_NumField(anim, "start_delay", 0) / 1000.0, "appear")
+    end if
+    DKV_ViewEvent(r, "image_loaded", rec.path, { url: ext.url, width: bw, height: bh })
+end sub
+
+' Positions the loaded bitmap in the content box following scale and content alignment.
+sub DKV_PlaceImage(r as object, rec as object)
+    ext = rec.ext
+    p = ext.poster
+    if ext.bitmap = invalid then return
+    ln = rec.layout
+    pad = ln.paddings
+    bx = pad.left
+    by = pad.top
+    bw = ln.contentW
+    bh = ln.contentH
+    iw = ext.bitmap.w * r.options.scale
+    ih = ext.bitmap.h * r.options.scale
+    mode = DKL_StrField(rec.div, "scale", "fill")
+    w = bw
+    h = bh
+    if iw > 0 and ih > 0
+        if mode = "fill"
+            k = DKL_Max(bw / iw, bh / ih)
+            w = iw * k
+            h = ih * k
+        else if mode = "fit"
+            k = DKL_Min(bw / iw, bh / ih)
+            w = iw * k
+            h = ih * k
+        else if mode = "no_scale"
+            w = iw
+            h = ih
+        end if
+    end if
+    ha = DKL_StrField(rec.div, "content_alignment_horizontal", "center")
+    va = DKL_StrField(rec.div, "content_alignment_vertical", "center")
+    x = bx + (bw - w) / 2.0
+    if ha = "left" or (ha = "start" and not r.options.rtl) or (ha = "end" and r.options.rtl)
+        x = bx
+    else if ha = "right" or ha = "end" or ha = "start"
+        x = bx + bw - w
+    end if
+    y = by + (bh - h) / 2.0
+    if va = "top"
+        y = by
+    else if va = "bottom"
+        y = by + bh - h
+    end if
+    p.loadDisplayMode = "scaleToFill"
+    p.translation = [DKL_Round(x), DKL_Round(y)]
+    p.width = DKL_Max(1, DKL_Round(w))
+    p.height = DKL_Max(1, DKL_Round(h))
+    p.visible = true
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-video
+
+function DKV_PickVideoSource(sources as object) as dynamic
+    best = invalid
+    for each s in sources
+        url = DKL_Get(s, "url")
+        if DKL_IsString(url)
+            mime = LCase(DKL_StrField(s, "mime_type", ""))
+            fmt = DKV_StreamFormat(mime, url)
+            if fmt <> ""
+                cand = { url: url, format: fmt, bitrate: DKL_NumField(s, "bitrate", 0) }
+                if best = invalid or cand.bitrate > best.bitrate then best = cand
+            end if
+        end if
+    end for
+    return best
+end function
+
+function DKV_StreamFormat(mime as string, url as string) as string
+    lu = LCase(url)
+    if Instr(1, mime, "mpegurl") > 0 or Instr(1, lu, ".m3u8") > 0 then return "hls"
+    if Instr(1, mime, "dash") > 0 or Instr(1, lu, ".mpd") > 0 then return "dash"
+    if Instr(1, mime, "mp4") > 0 or Instr(1, lu, ".mp4") > 0 or Instr(1, lu, ".m4v") > 0 then return "mp4"
+    if Instr(1, mime, "webm") > 0 or Instr(1, lu, ".webm") > 0 then return ""
+    if Instr(1, mime, "video") > 0 then return "mp4"
+    return "mp4"
+end function
+
+sub DKV_UpdateVideo(r as object, rec as object)
+    div = rec.div
+    layer = DKV_TypeLayer(rec)
+    ext = rec.ext
+    src = DKV_PickVideoSource(DKL_Arr(DKL_Get(div, "video_sources")))
+    sig = ""
+    if src <> invalid then sig = src.url
+    if ext.videoSig <> sig or ext.video = invalid
+        if ext.video <> invalid then ext.video.control = "stop"
+        DKV_ClearGroup(layer)
+        ext.videoSig = sig
+        ext.video = DKV_NewNode("Video", { id: rec.uid + "_video", enableUI: false })
+        ext.video.observeField("state", "DKV_OnVideoState")
+        ext.video.observeField("position", "DKV_OnVideoPosition")
+        ext.video.notificationInterval = 1
+        layer.appendChild(ext.video)
+        ext.previewNode = invalid
+        prevUri = DKV_PreviewUri(r, DKL_Get(div, "preview"), rec.uid)
+        if prevUri <> ""
+            ext.previewNode = DKV_NewNode("Poster", { uri: prevUri, loadDisplayMode: "scaleToFit" })
+            layer.appendChild(ext.previewNode)
+        end if
+        ext.lastElapsed = -1
+        ext.started = false
+        if src <> invalid
+            content = CreateObject("roSGNode", "ContentNode")
+            content.url = src.url
+            content.streamFormat = src.format
+            ext.video.content = content
+            if DKL_BoolField(div, "autostart", false) and not r.options.disableMedia then DKV_VideoControl(r, rec, "start")
+        end if
+    end if
+    v = ext.video
+    v.translation = [rec.layout.paddings.left, rec.layout.paddings.top]
+    v.width = DKL_Max(1, DKL_Round(rec.layout.contentW))
+    v.height = DKL_Max(1, DKL_Round(rec.layout.contentH))
+    v.mute = DKL_BoolField(div, "muted", false)
+    v.loop = DKL_BoolField(div, "repeatable", false)
+    if ext.previewNode <> invalid
+        ext.previewNode.translation = v.translation
+        ext.previewNode.width = v.width
+        ext.previewNode.height = v.height
+        ext.previewNode.visible = not ext.started
+    end if
+end sub
+
+' action: "start" | "pause" | "stop"
+sub DKV_VideoControl(r as object, rec as object, action as string)
+    v = rec.ext.video
+    if v = invalid then return
+    if action = "start"
+        if r.options.disableMedia then return
+        if v.state = "paused"
+            v.control = "resume"
+        else
+            v.control = "play"
+        end if
+        rec.ext.started = true
+        if rec.ext.previewNode <> invalid then rec.ext.previewNode.visible = false
+    else if action = "pause"
+        v.control = "pause"
+    else if action = "stop"
+        v.control = "stop"
+    end if
+end sub
+
+function DKV_RecordFromNode(r as object, node as object, suffix as string) as dynamic
+    uid = node.id
+    if Right(uid, Len(suffix)) = suffix then uid = Left(uid, Len(uid) - Len(suffix))
+    return r.uids[uid]
+end function
+
+sub DKV_OnVideoState(event as object)
+    r = m.dkv
+    if r = invalid then return
+    rec = DKV_RecordFromNode(r, event.getRoSGNode(), "_video")
+    if rec = invalid then return
+    state = event.getData()
+    key = ""
+    if state = "playing"
+        key = "resume_actions"
+        if rec.ext.previewNode <> invalid then rec.ext.previewNode.visible = false
+    else if state = "paused"
+        key = "pause_actions"
+    else if state = "buffering"
+        key = "buffering_actions"
+    else if state = "finished"
+        key = "end_actions"
+    else if state = "error"
+        key = "fatal_actions"
+    end if
+    DKV_ViewEvent(r, "video_state", rec.path, { state: state })
+    if key <> "" then DKV_FireActions(r, DKL_Get(rec.div, key), rec.path, "video_" + Left(key, Len(key) - 8))
+end sub
+
+sub DKV_OnVideoPosition(event as object)
+    r = m.dkv
+    if r = invalid then return
+    rec = DKV_RecordFromNode(r, event.getRoSGNode(), "_video")
+    if rec = invalid then return
+    name = DKL_Get(rec.div, "elapsed_time_variable")
+    if not DKL_IsString(name) then return
+    ms = Int(event.getData() * 1000)
+    if Abs(ms - rec.ext.lastElapsed) < 1000 then return
+    rec.ext.lastElapsed = ms
+    DKV_SetVariable(r, name, ms)
+end sub
+
+' Preview image uri: absolute urls are used as is, Base64 / data urls are decoded into tmp:/.
+function DKV_PreviewUri(r as object, prev as dynamic, name as string) as string
+    if not DKL_IsString(prev) or prev = "" or not r.options.loadImages then return ""
+    lower = LCase(Left(prev, 8))
+    if Left(lower, 7) = "http://" or lower = "https://" or Left(lower, 4) = "pkg:" or Left(lower, 4) = "tmp:" then return prev
+    data = prev
+    ext = ".png"
+    if Left(lower, 5) = "data:"
+        comma = Instr(1, prev, ",")
+        if comma = 0 then return ""
+        header = LCase(Left(prev, comma))
+        if Instr(1, header, "jpeg") > 0 or Instr(1, header, "jpg") > 0 then ext = ".jpg"
+        if Instr(1, header, "webp") > 0 then ext = ".webp"
+        if Instr(1, header, "gif") > 0 then ext = ".gif"
+        data = Mid(prev, comma + 1)
+    end if
+    bytes = CreateObject("roByteArray")
+    bytes.FromBase64String(data)
+    if bytes.Count() = 0 then return ""
+    if bytes.Count() > 2 and bytes[0] = &hFF and bytes[1] = &hD8 then ext = ".jpg"
+    uri = "tmp:/dkv_preview_" + name + ext
+    if not bytes.WriteFile(uri) then return ""
+    return uri
+end function

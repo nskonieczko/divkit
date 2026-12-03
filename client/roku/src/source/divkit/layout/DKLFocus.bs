@@ -1,0 +1,115 @@
+' Spatial focus navigation (pure geometry, modelled after Android's FocusFinder).
+'
+' candidates: [{ id, x, y, w, h }] absolute rects, from: rect (or invalid), direction: up|down|left|right.
+' Returns the index of the best candidate or -1.
+
+function DKL_FindNextFocus(candidates as object, from as dynamic, direction as string) as integer
+    if candidates.Count() = 0 then return -1
+    if from = invalid
+        return DKL_FirstFocus(candidates)
+    end if
+    best = -1
+    bestScore = 0.0
+    bestInBeam = false
+    for i = 0 to candidates.Count() - 1
+        c = candidates[i]
+        if DKL_IsCandidate(from, c, direction)
+            inBeam = DKL_InBeam(from, c, direction)
+            major = DKL_MajorDistance(from, c, direction)
+            minor = DKL_MinorDistance(from, c, direction)
+            score = 13.0 * major * major + minor * minor
+            better = false
+            if best = -1
+                better = true
+            else if inBeam and not bestInBeam
+                ' Candidates overlapping the source beam are preferred.
+                better = true
+            else if inBeam = bestInBeam and score < bestScore
+                better = true
+            end if
+            if better
+                best = i
+                bestScore = score
+                bestInBeam = inBeam
+            end if
+        end if
+    end for
+    return best
+end function
+
+' Top-most, then left-most candidate.
+function DKL_FirstFocus(candidates as object) as integer
+    best = -1
+    for i = 0 to candidates.Count() - 1
+        c = candidates[i]
+        if best = -1
+            best = i
+        else
+            b = candidates[best]
+            if c.y < b.y - 0.5 or (Abs(c.y - b.y) <= 0.5 and c.x < b.x) then best = i
+        end if
+    end for
+    return best
+end function
+
+function DKL_IsCandidate(src as object, dst as object, direction as string) as boolean
+    if direction = "left"
+        return (src.x + src.w > dst.x + dst.w or src.x >= dst.x + dst.w) and src.x > dst.x
+    else if direction = "right"
+        return (src.x < dst.x or src.x + src.w <= dst.x) and src.x + src.w < dst.x + dst.w
+    else if direction = "up"
+        return (src.y + src.h > dst.y + dst.h or src.y >= dst.y + dst.h) and src.y > dst.y
+    else if direction = "down"
+        return (src.y < dst.y or src.y + src.h <= dst.y) and src.y + src.h < dst.y + dst.h
+    end if
+    return false
+end function
+
+function DKL_InBeam(src as object, dst as object, direction as string) as boolean
+    if direction = "left" or direction = "right"
+        return dst.y + dst.h > src.y and dst.y < src.y + src.h
+    end if
+    return dst.x + dst.w > src.x and dst.x < src.x + src.w
+end function
+
+function DKL_MajorDistance(src as object, dst as object, direction as string) as dynamic
+    d = 0.0
+    if direction = "left"
+        d = src.x - (dst.x + dst.w)
+    else if direction = "right"
+        d = dst.x - (src.x + src.w)
+    else if direction = "up"
+        d = src.y - (dst.y + dst.h)
+    else if direction = "down"
+        d = dst.y - (src.y + src.h)
+    end if
+    if d < 0 then d = 0.0
+    return d
+end function
+
+function DKL_MinorDistance(src as object, dst as object, direction as string) as dynamic
+    if direction = "left" or direction = "right"
+        return Abs((src.y + src.h / 2.0) - (dst.y + dst.h / 2.0))
+    end if
+    return Abs((src.x + src.w / 2.0) - (dst.x + dst.w / 2.0))
+end function
+
+' Scroll offset that brings [itemStart, itemStart + itemSize) into a viewport of `viewport` px
+' currently scrolled to `current`, clamped to [0, maxOffset]. mode: "nearest" | "center" | "start".
+function DKL_ScrollIntoView(current as dynamic, itemStart as dynamic, itemSize as dynamic, viewport as dynamic, maxOffset as dynamic, mode = "nearest" as string) as dynamic
+    target = current
+    if mode = "center"
+        target = itemStart - (viewport - itemSize) / 2.0
+    else if mode = "start"
+        target = itemStart
+    else
+        if itemStart < current
+            target = itemStart
+        else if itemStart + itemSize > current + viewport
+            target = itemStart + itemSize - viewport
+        end if
+    end if
+    if target > maxOffset then target = maxOffset
+    if target < 0 then target = 0.0
+    return target
+end function

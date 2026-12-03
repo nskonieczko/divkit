@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- DivKit SceneGraph renderer component. See README.md. -->
+<component name="DKRenderer" extends="Group">
+    <interface>
+        <!-- Renderer options (width, height, scale, fonts...). Set before the first `tree`. -->
+        <field id="options" type="assocarray" />
+        <!-- Resolved root div (templates applied, expressions evaluated). Setting it renders. -->
+        <field id="tree" type="assocarray" onChange="DKR_OnTree" alwaysNotify="true" />
+        <!-- { name, args } view action, see DKV_ViewAction. -->
+        <field id="viewAction" type="assocarray" onChange="DKR_OnViewAction" alwaysNotify="true" />
+        <!-- Optional node implementing createCustom({div,width,height}) / updateCustom({node,div,width,height}) via callFunc. -->
+        <field id="customFactory" type="node" />
+        <!-- Output: { type: "actions"|"variable"|"view", ... } -->
+        <field id="event" type="assocarray" alwaysNotify="true" />
+        <field id="focusedPath" type="string" />
+        <function name="render" />
+        <function name="handleKey" />
+        <function name="viewActionCall" />
+        <function name="accessibilityTree" />
+        <function name="getStats" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLCommon.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLContext.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLFocus.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLLayout.bs" />
+    <script type="text/brightscript" uri="DKVCore.bs" />
+    <script type="text/brightscript" uri="DKVShapes.bs" />
+    <script type="text/brightscript" uri="DKVText.bs" />
+    <script type="text/brightscript" uri="DKVCollections.bs" />
+    <script type="text/brightscript" uri="DKVMedia.bs" />
+    <script type="text/brightscript" uri="DKVInputs.bs" />
+    <script type="text/brightscript" uri="DKVFocus.bs" />
+    <script type="text/brightscript" uri="DKVAnim.bs" />
+    <script type="text/brightscript" uri="DKVOverlay.bs" />
+    <script type="text/brightscript" uri="DKRenderer.bs" />
+</component>

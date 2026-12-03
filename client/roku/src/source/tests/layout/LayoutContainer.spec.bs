@@ -1,0 +1,278 @@
+namespace tests
+    @suite("Layout: sizes and containers")
+    class LayoutContainerTests extends rooibos.BaseTestSuite
+
+        @describe("sizes")
+
+        @it("fixed sizes stack in a vertical container")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Fixed(100), DKLT_Fixed(50)), DKLT_Box(DKLT_Fixed(200), DKLT_Fixed(30))], { width: DKLT_Fixed(400) })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 400.0)
+            m.assertEqual(n.h, 80.0)
+            m.assertEqual(n.children[1].y, 50.0)
+            m.assertEqual(n.children[1].w, 200.0)
+        end function
+
+        @it("applies the dp scale and px / sp units")
+        function _()
+            ctx = DKLT_Ctx({ scale: 2.0, fontScale: 1.5 })
+            m.assertEqual(DKL_ToPx(ctx, 10, "dp"), 20.0)
+            m.assertEqual(DKL_ToPx(ctx, 10, "px"), 10.0)
+            m.assertEqual(DKL_ToPx(ctx, 10, "sp"), 30.0)
+            root = DKLT_Box(DKLT_Fixed(10), { type: "fixed", value: 7, unit: "px" })
+            n = DKL_Layout(root, ctx, 1000, 800)
+            m.assertEqual(n.w, 20.0)
+            m.assertEqual(n.h, 7.0)
+        end function
+
+        @it("match_parent fills the parent width")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Match(), DKLT_Fixed(10))], { width: DKLT_Fixed(400) })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].w, 400.0)
+        end function
+
+        @it("root defaults to the viewport width")
+        function _()
+            n = DKL_Layout(DKLT_Container([DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(10))]), DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 1000.0)
+            m.assertEqual(n.h, 10.0)
+        end function
+
+        @it("distributes weights along the main axis")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Match(1), DKLT_Fixed(10)), DKLT_Box(DKLT_Match(2), DKLT_Fixed(10))], { width: DKLT_Fixed(300), orientation: "horizontal" })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].w, 100.0)
+            m.assertEqual(n.children[1].w, 200.0)
+            m.assertEqual(n.children[1].x, 100.0)
+        end function
+
+        @it("match_parent takes the remaining space after fixed siblings and spacing")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Fixed(100), DKLT_Fixed(10)), DKLT_Box(DKLT_Match(), DKLT_Fixed(10))], { width: DKLT_Fixed(300), orientation: "horizontal", item_spacing: 20 })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[1].w, 180.0)
+            m.assertEqual(n.children[1].x, 120.0)
+        end function
+
+        @it("wrap_content sums horizontal children")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Fixed(30), DKLT_Fixed(10)), DKLT_Box(DKLT_Fixed(40), DKLT_Fixed(25))], { width: DKLT_Wrap(), orientation: "horizontal" })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 70.0)
+            m.assertEqual(n.h, 25.0)
+        end function
+
+        @it("clamps wrap_content with max_size and min_size")
+        function _()
+            text = { type: "text", text: "0123456789", width: { type: "wrap_content", max_size: { value: 50 } } }
+            n = DKL_Layout(text, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 50.0)
+            m.assertEqual(n.h, 40.0)
+            boxDiv = DKLT_Container([], { width: { type: "wrap_content", min_size: { value: 60 } }, height: { type: "wrap_content", min_size: { value: 15 } } })
+            n = DKL_Layout(boxDiv, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 60.0)
+            m.assertEqual(n.h, 15.0)
+        end function
+
+        @it("derives the height from the aspect ratio")
+        function _()
+            n = DKL_Layout(DKLT_Container([], { width: DKLT_Fixed(200), aspect: { ratio: 2 } }), DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 100.0)
+        end function
+
+        @describe("insets")
+
+        @it("offsets children by paddings and margins")
+        function _()
+            child = DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(20), { margins: { left: 7, top: 3 } })
+            root = DKLT_Container([child], { width: DKLT_Fixed(200), paddings: { left: 10, top: 5, right: 10, bottom: 5 } })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].x, 17.0)
+            m.assertEqual(n.children[0].y, 8.0)
+            m.assertEqual(n.h, 33.0)
+        end function
+
+        @it("maps start / end insets through RTL")
+        function _()
+            ins = { start: 10, left: 1 }
+            ins["end"] = 4
+            ltr = DKL_Insets(DKLT_Ctx(), ins)
+            rtl = DKL_Insets(DKLT_Ctx({ rtl: true }), ins)
+            m.assertEqual(ltr.left, 10.0)
+            m.assertEqual(ltr.right, 4.0)
+            m.assertEqual(rtl.right, 10.0)
+            m.assertEqual(rtl.left, 4.0)
+        end function
+
+        @it("root margins position the root node")
+        function _()
+            n = DKL_Layout(DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(10), { margins: { left: 12, top: 6 } }), DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.x, 12.0)
+            m.assertEqual(n.y, 6.0)
+        end function
+
+        @describe("alignment")
+
+        @it("aligns children horizontally in a vertical container")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10)), DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10), { alignment_horizontal: "end" })]
+            root = DKLT_Container(items, { width: DKLT_Fixed(200), content_alignment_horizontal: "center" })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].x, 75.0)
+            m.assertEqual(n.children[1].x, 150.0)
+        end function
+
+        @it("start alignment is mirrored in RTL")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10))], { width: DKLT_Fixed(200) })
+            n = DKL_Layout(root, DKLT_Ctx({ rtl: true }), 1000, 800)
+            m.assertEqual(n.children[0].x, 150.0)
+        end function
+
+        @it("horizontal containers mirror item order in RTL")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10)), DKLT_Box(DKLT_Fixed(30), DKLT_Fixed(10))], { width: DKLT_Fixed(200), orientation: "horizontal" })
+            n = DKL_Layout(root, DKLT_Ctx({ rtl: true }), 1000, 800)
+            m.assertEqual(n.children[0].x, 150.0)
+            m.assertEqual(n.children[1].x, 120.0)
+        end function
+
+        @it("supports space-between / space-around / space-evenly")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10)), DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10)), DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10))]
+            root = DKLT_Container(items, { width: DKLT_Fixed(300), orientation: "horizontal", content_alignment_horizontal: "space-between" })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[1].x, 125.0)
+            m.assertEqual(n.children[2].x, 250.0)
+            root.content_alignment_horizontal = "space-evenly"
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].x, 37.5)
+            m.assertEqual(n.children[1].x, 125.0)
+            root.content_alignment_horizontal = "space-around"
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].x, 25.0)
+            m.assertEqual(n.children[1].x, 125.0)
+        end function
+
+        @it("aligns vertically inside a horizontal container")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(40)), DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(10), { alignment_vertical: "center" }), DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(10), { alignment_vertical: "bottom" })]
+            n = DKL_Layout(DKLT_Container(items, { orientation: "horizontal" }), DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[1].y, 15.0)
+            m.assertEqual(n.children[2].y, 30.0)
+        end function
+
+        @it("aligns text baselines")
+        function _()
+            items = [
+                { type: "text", text: "a", font_size: 20, width: DKLT_Wrap(), alignment_vertical: "baseline" }
+                { type: "text", text: "b", font_size: 10, width: DKLT_Wrap(), alignment_vertical: "baseline" }
+            ]
+            n = DKL_Layout(DKLT_Container(items, { orientation: "horizontal" }), DKLT_Ctx(), 1000, 800)
+            b0 = n.children[0].y + n.children[0].baseline
+            b1 = n.children[1].y + n.children[1].baseline
+            m.assertTrue(Abs(b0 - b1) < 0.01)
+        end function
+
+        @describe("spacing, separators, visibility")
+
+        @it("applies item_spacing")
+        function _()
+            root = DKLT_Container([DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20)), DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20))], { item_spacing: 10 })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[1].y, 30.0)
+            m.assertEqual(n.h, 50.0)
+        end function
+
+        @it("places separators between items")
+        function _()
+            sep = { show_at_start: true, style: { type: "shape_drawable", color: "#000000", shape: { type: "rounded_rectangle", item_height: { value: 4 }, item_width: { value: 8 } } } }
+            root = DKLT_Container([DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20)), DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20))], { separator: sep, width: DKLT_Fixed(100) })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.separators.Count(), 2)
+            m.assertEqual(n.children[0].y, 4.0)
+            m.assertEqual(n.children[1].y, 28.0)
+            m.assertEqual(n.separators[1].y, 24.0)
+            m.assertEqual(n.separators[1].x, 46.0)
+            m.assertEqual(n.h, 48.0)
+        end function
+
+        @it("omits gone children and keeps invisible ones")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20), { visibility: "gone" }), DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20), { visibility: "invisible" }), DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20))]
+            n = DKL_Layout(DKLT_Container(items), DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children.Count(), 2)
+            m.assertTrue(n.children[0].invisible)
+            m.assertEqual(n.children[0].path, "0/1")
+            m.assertEqual(n.h, 40.0)
+        end function
+
+        @it("uses __path from the resolved tree")
+        function _()
+            child = DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20), { __path: "root/x" })
+            n = DKL_Layout(DKLT_Container([child], { __path: "root" }), DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.path, "root")
+            m.assertEqual(n.children[0].path, "root/x")
+            m.assertNotInvalid(DKL_FindByPath(n, "root/x"))
+        end function
+
+        @describe("wrap and overlap")
+
+        @it("wraps items into lines")
+        function _()
+            items = []
+            for i = 0 to 4
+                items.Push(DKLT_Box(DKLT_Fixed(30), DKLT_Fixed(10)))
+            end for
+            root = DKLT_Container(items, { width: DKLT_Fixed(100), orientation: "horizontal", layout_mode: "wrap", line_spacing: 5 })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[2].x, 60.0)
+            m.assertEqual(n.children[3].x, 0.0)
+            m.assertEqual(n.children[3].y, 15.0)
+            m.assertEqual(n.h, 25.0)
+        end function
+
+        @it("aligns items inside an overlap container")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(50)), DKLT_Box(DKLT_Fixed(20), DKLT_Fixed(20), { alignment_horizontal: "center", alignment_vertical: "center" }), DKLT_Box(DKLT_Match(), DKLT_Match())]
+            root = DKLT_Container(items, { width: DKLT_Wrap(), orientation: "overlap" })
+            n = DKL_Layout(root, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 50.0)
+            m.assertEqual(n.h, 50.0)
+            m.assertEqual(n.children[1].x, 15.0)
+            m.assertEqual(n.children[1].y, 15.0)
+            m.assertEqual(n.children[2].w, 50.0)
+            m.assertEqual(n.children[2].h, 50.0)
+        end function
+
+        @describe("text")
+
+        @it("measures text through ctx.measureText")
+        function _()
+            n = DKL_Layout({ type: "text", text: "hello", width: DKLT_Wrap() }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 50.0)
+            m.assertEqual(n.h, 20.0)
+            n = DKL_Layout({ type: "text", text: "hello", width: DKLT_Fixed(30) }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 40.0)
+            n = DKL_Layout({ type: "text", text: "hello", width: DKLT_Fixed(30), max_lines: 1 }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 20.0)
+        end function
+
+        @it("default estimator wraps words")
+        function _()
+            r = DKL_EstimateText({ text: "aa bb cc", fontSize: 10, lineHeight: 0, letterSpacing: 0, maxLines: invalid }, 20)
+            m.assertEqual(r.lines, 3)
+            m.assertEqual(r.height, 37.5)
+        end function
+
+        @it("sizes images from known natural sizes")
+        function _()
+            ctx = DKLT_Ctx({ imageSizes: { "http://a/b.png": { w: 100, h: 50 } } })
+            n = DKL_Layout({ type: "image", image_url: "http://a/b.png", width: DKLT_Fixed(40), height: DKLT_Wrap() }, ctx, 1000, 800)
+            m.assertEqual(n.h, 20.0)
+        end function
+    end class
+end namespace

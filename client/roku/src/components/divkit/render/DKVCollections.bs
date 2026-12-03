@@ -1,0 +1,350 @@
+' DivKit SceneGraph renderer: gallery, pager, tabs and indicator.
+'
+' Scrollers keep their state in r.ui[path] = { offset, current, ready }. Children live in
+' rec.kids which is translated by -offset inside the clipped rec.content group.
+
+' ---------------------------------------------------------------------------------------------
+' Gallery / pager
+
+sub DKV_UpdateScroller(r as object, rec as object, pass as object)
+    ln = rec.layout
+    sc = ln.scroll
+    DKV_SyncChildren(r, rec, rec.kids, ln.children, pass)
+    if sc = invalid then return
+    st = DKV_UiState(r, rec.path)
+    count = sc.offsets.Count()
+    if st.ready <> true
+        st.ready = true
+        st.current = 0
+        st.offset = 0.0
+        if count > 0
+            idx = DKL_Clamp(sc.defaultItem, 0, count - 1)
+            st.current = idx
+            st.offset = DKV_ItemOffset(rec, idx)
+        end if
+    else if count > 0 and st.current >= count
+        st.current = count - 1
+    end if
+    st.offset = DKV_ClampOffset(rec, st.offset)
+    DKV_ApplyScroll(r, rec, false)
+    if rec.type = "pager" then DKV_RefreshIndicators(r, rec)
+end sub
+
+' Scroll offset of the record's children (0 for non scrollers).
+function DKV_ScrollOffset(r as object, rec as object) as dynamic
+    st = r.ui[rec.path]
+    if st = invalid or st.offset = invalid then return 0
+    return st.offset
+end function
+
+function DKV_MinOffset(rec as object) as dynamic
+    sc = rec.layout.scroll
+    if sc = invalid then return 0
+    if sc.kind = "pager"
+        lo = 0.0
+        for each o in sc.offsets
+            if o < lo then lo = o
+        end for
+        return lo
+    end if
+    return 0
+end function
+
+function DKV_MaxOffset(rec as object) as dynamic
+    sc = rec.layout.scroll
+    if sc = invalid then return 0
+    if sc.kind = "pager"
+        hi = 0.0
+        for each o in sc.offsets
+            if o > hi then hi = o
+        end for
+        return hi
+    end if
+    return DKL_Max(0, sc.contentLength - DKV_Viewport(rec))
+end function
+
+' Visible main-axis length of a scroller (its border box).
+function DKV_Viewport(rec as object) as dynamic
+    sc = rec.layout.scroll
+    if sc <> invalid and sc.vertical then return rec.h
+    return rec.w
+end function
+
+function DKV_ClampOffset(rec as object, offset as dynamic) as dynamic
+    return DKL_Clamp(offset, DKV_MinOffset(rec), DKV_MaxOffset(rec))
+end function
+
+' Offset that shows item `idx` (pager: page alignment, gallery: item start / paging center).
+function DKV_ItemOffset(rec as object, idx as integer) as dynamic
+    sc = rec.layout.scroll
+    if sc = invalid or idx < 0 or idx >= sc.offsets.Count() then return 0
+    if sc.kind = "pager" then return sc.offsets[idx]
+    if sc.paging
+        return DKV_ClampOffset(rec, sc.offsets[idx] - (DKV_Viewport(rec) - sc.padStart - sc.padEnd - sc.sizes[idx]) / 2.0)
+    end if
+    return DKV_ClampOffset(rec, sc.offsets[idx])
+end function
+
+' Item whose start is closest to the current offset.
+function DKV_ItemAtOffset(rec as object, offset as dynamic) as integer
+    sc = rec.layout.scroll
+    best = 0
+    bestD = -1
+    for i = 0 to sc.offsets.Count() - 1
+        d = Abs(DKV_ItemOffset(rec, i) - offset)
+        if bestD < 0 or d < bestD
+            best = i
+            bestD = d
+        end if
+    end for
+    return best
+end function
+
+sub DKV_ApplyScroll(r as object, rec as object, animated as boolean)
+    st = DKV_UiState(r, rec.path)
+    off = DKL_Round(st.offset)
+    target = [-off, 0]
+    if rec.layout.scroll <> invalid and rec.layout.scroll.vertical then target = [0, -off]
+    DKV_AnimateField(r, rec, rec.kids, "translation", target, animated, 0.3, "scroll")
+end sub
+
+' Moves a scroller to an absolute offset.
+sub DKV_ScrollTo(r as object, rec as object, offset as dynamic, animated as boolean)
+    if rec.layout.scroll = invalid then return
+    st = DKV_UiState(r, rec.path)
+    prev = st.current
+    st.offset = DKV_ClampOffset(rec, offset)
+    st.current = DKV_ItemAtOffset(rec, st.offset)
+    DKV_ApplyScroll(r, rec, animated)
+    if rec.type = "pager" and prev <> st.current then DKV_RefreshIndicators(r, rec)
+    DKV_ViewEvent(r, "scroll", rec.path, { offset: st.offset, item: st.current })
+    DKV_AfterScroll(r)
+end sub
+
+' Selects item `idx` (pager page / gallery item); overflow: "clamp" | "ring".
+sub DKV_SetCurrentItem(r as object, rec as object, idx as dynamic, animated as boolean, overflow = "clamp" as string)
+    sc = rec.layout.scroll
+    if rec.type = "tabs"
+        DKV_SelectTab(r, rec, idx)
+        return
+    end if
+    if sc = invalid then return
+    n = sc.offsets.Count()
+    if n = 0 then return
+    i = DKL_Round(idx)
+    if overflow = "ring" or (sc.kind = "pager" and sc.infinite)
+        i = ((i mod n) + n) mod n
+    else
+        i = DKL_Clamp(i, 0, n - 1)
+    end if
+    st = DKV_UiState(r, rec.path)
+    prev = st.current
+    st.current = i
+    st.offset = DKV_ItemOffset(rec, i)
+    DKV_ApplyScroll(r, rec, animated)
+    if prev <> i
+        if sc.kind = "pager"
+            DKV_RefreshIndicators(r, rec)
+            child = rec.layout.children[i]
+            if child <> invalid then DKV_FireActions(r, DKL_Get(child.div, "selected_actions"), child.path, "selected")
+        end if
+        DKV_ViewEvent(r, rec.type + "_item", rec.path, { item: i })
+    end if
+    DKV_AfterScroll(r)
+end sub
+
+' Number of items of a scroller or tabs.
+function DKV_ItemCount(rec as object) as integer
+    if rec.type = "tabs" and rec.layout.tabs <> invalid then return rec.layout.tabs.titles.Count()
+    if rec.layout.scroll = invalid then return 0
+    return rec.layout.scroll.offsets.Count()
+end function
+
+function DKV_CurrentItem(r as object, rec as object) as integer
+    if rec.type = "tabs" and rec.layout.tabs <> invalid then return rec.layout.tabs.selected
+    st = r.ui[rec.path]
+    if st = invalid or st.current = invalid then return 0
+    return st.current
+end function
+
+' Steps a scroller by one item in a direction; returns false at the edges.
+function DKV_ScrollStep(r as object, rec as object, delta as integer) as boolean
+    n = DKV_ItemCount(rec)
+    if n = 0 then return false
+    cur = DKV_CurrentItem(r, rec)
+    nxt = cur + delta
+    infinite = rec.type = "pager" and rec.layout.scroll.infinite
+    if not infinite and (nxt < 0 or nxt >= n) then return false
+    if rec.type = "gallery" and not rec.layout.scroll.paging
+        ' Default galleries scroll by item but stop at the end of the content.
+        st = DKV_UiState(r, rec.path)
+        before = st.offset
+        target = DKV_ItemOffset(rec, DKL_Clamp(nxt, 0, n - 1))
+        if Abs(target - before) < 0.5 then return false
+        st.current = DKL_Clamp(nxt, 0, n - 1)
+        st.offset = target
+        DKV_ApplyScroll(r, rec, true)
+        DKV_ViewEvent(r, "gallery_item", rec.path, { item: st.current })
+        DKV_AfterScroll(r)
+        return true
+    end if
+    DKV_SetCurrentItem(r, rec, nxt, true, "ring")
+    return true
+end function
+
+' Called after scroll offsets changed (visibility and focus visuals depend on positions).
+sub DKV_AfterScroll(r as object)
+    DKV_RefreshTooltipPositions(r)
+    DKV_UpdateVisibility(r)
+end sub
+
+' Animates (or sets) a vector field of a node. kind keys the running animation per record.
+sub DKV_AnimateField(r as object, rec as object, node as object, field as string, target as object, animated as boolean, duration as dynamic, kind as string)
+    key = rec.uid + ":" + kind
+    DKV_StopAnim(r, key)
+    cur = node.getField(field)
+    if not animated or not r.options.animations or cur = invalid or (cur[0] = target[0] and cur[1] = target[1])
+        node.setField(field, target)
+        return
+    end if
+    ' The logical position is final immediately; the animation only interpolates the visual.
+    DKV_StartAnim(r, key, node, field, cur, target, duration, 0, "outCubic", invalid)
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Indicator
+
+sub DKV_RefreshIndicators(r as object, pagerRec as object)
+    pid = DKL_Get(pagerRec.div, "id")
+    if not DKL_IsString(pid) then return
+    for each p in r.nodes
+        rec = r.nodes[p]
+        if rec.type = "indicator" and DKL_Get(rec.div, "pager_id") = pid then DKV_UpdateIndicator(r, rec)
+    end for
+end sub
+
+sub DKV_UpdateIndicator(r as object, rec as object)
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    ind = rec.layout.indicator
+    if ind = invalid or ind.count = 0 then return
+    pager = DKV_FindById(r, DKL_Get(rec.div, "pager_id"))
+    active = 0
+    if pager <> invalid then active = DKV_CurrentItem(r, pager)
+    sh = ind.shapes
+    ln = rec.layout
+    pad = ln.paddings
+    cw = ln.contentW
+    ch = ln.contentH
+    if sh.stretch
+        visible = DKL_Min(ind.count, sh.maxVisible)
+        if visible < 1 then return
+        first = DKL_Clamp(active - Int(visible / 2), 0, ind.count - visible)
+        itemW = (cw - (visible - 1) * sh.itemSpacing) / visible
+        for i = 0 to visible - 1
+            d = sh.inactive
+            if first + i = active then d = sh.active
+            x = pad.left + i * (itemW + sh.itemSpacing)
+            y = pad.top + (ch - d.h) / 2.0
+            DKV_DrawShape(r, layer, x, y, itemW, d.h, d)
+        end for
+        return
+    end if
+    maxW = DKL_Max(sh.active.w, sh.inactive.w)
+    total = (ind.count - 1) * sh.spaceBetweenCenters + maxW
+    startX = pad.left + (cw - total) / 2.0 + maxW / 2.0
+    for i = 0 to ind.count - 1
+        d = sh.inactive
+        if i = active then d = sh.active
+        cx = startX + i * sh.spaceBetweenCenters
+        if r.options.rtl then cx = pad.left + cw - (cx - pad.left)
+        DKV_DrawShape(r, layer, cx - d.w / 2.0, pad.top + (ch - d.h) / 2.0, d.w, d.h, d)
+    end for
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Tabs
+
+sub DKV_UpdateTabs(r as object, rec as object, pass as object)
+    ln = rec.layout
+    tb = ln.tabs
+    DKV_SyncChildren(r, rec, rec.kids, ln.children, pass)
+    if tb = invalid then return
+    rec.kids.translation = [-tb.selected * tb.pageWidth, 0]
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    pad = ln.paddings
+    style = tb.style
+    ux = DKV_UnitCtx(r)
+    items = DKL_Arr(DKL_Get(rec.div, "items"))
+    delim = DKL_Get(rec.div, "tab_title_delimiter")
+    barFocused = rec.focused
+    for each t in tb.titles
+        sel = t.index = tb.selected
+        bgColor = style.inactiveBackgroundColor
+        textColor = style.inactiveTextColor
+        weight = style.inactiveWeight
+        if sel
+            bgColor = style.activeBackgroundColor
+            textColor = style.activeTextColor
+            weight = style.activeWeight
+        end if
+        tx = pad.left + t.x
+        ty = pad.top + t.y
+        radii = DKV_TabRadii(ux, style, t.w, t.h)
+        DKV_FillRounded(layer, tx, ty, t.w, t.h, DKV_Color(bgColor), radii)
+        if sel and barFocused
+            fb = r.options.defaultFocusBorder
+            DKV_StrokeRect(layer, tx, ty, t.w, t.h, DKV_Color(DKL_Get(fb, "color", "#FFFFFFFF")), DKL_Max(1, DKL_Round(DKV_Px(r, DKL_NumField(fb, "width", 2)))), DKV_IntRadii(radii))
+        end if
+        textStyle = { fontSize: style.fontSize, fontWeight: weight, fontFamily: style.fontFamily, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing }
+        lbl = CreateObject("roSGNode", "Label")
+        DKV_SetupLabel(r, lbl, textStyle, t.text, tx + style.paddings.left, ty + style.paddings.top, t.textW + 2, t.h - style.paddings.top - style.paddings.bottom, textColor, "left", "center")
+        lbl.wrap = false
+        layer.appendChild(lbl)
+        if DKL_IsAA(delim) and t.index < tb.titles.Count() - 1 and DKL_IsString(DKL_Get(delim, "image_url"))
+            dw = DKL_FixedPx(ux, DKL_Get(delim, "width"), 12)
+            dh = DKL_FixedPx(ux, DKL_Get(delim, "height"), 12)
+            dx = tx + t.w + (style.itemSpacing - dw) / 2.0
+            p = DKV_NewNode("Poster", { translation: [DKL_Round(dx), DKL_Round(ty + (t.h - dh) / 2.0)], width: dw, height: dh, loadDisplayMode: "scaleToFit" })
+            if r.options.loadImages then p.uri = delim.image_url
+            layer.appendChild(p)
+        end if
+    end for
+    if tb.separator <> invalid
+        s = tb.separator
+        DKV_Rect(layer, pad.left + s.x, pad.top + s.y, DKL_Round(s.w), DKL_Max(1, DKL_Round(s.h)), DKV_Color(DKL_Get(rec.div, "separator_color", "#14000000")))
+    end if
+end sub
+
+function DKV_TabRadii(ux as object, style as object, w as dynamic, h as dynamic) as object
+    border = {}
+    if style.cornersRadius <> invalid then border.corners_radius = style.cornersRadius
+    if style.cornerRadius <> invalid
+        border.corner_radius = style.cornerRadius
+    else if style.cornersRadius = invalid
+        ' Default tab title shape is a pill.
+        border.corner_radius = 1000
+    end if
+    return DKL_CornerRadii(ux, border, w, h)
+end function
+
+' Selects a tab: re-layouts (page heights may differ) and notifies the host.
+sub DKV_SelectTab(r as object, rec as object, idx as dynamic)
+    n = DKV_ItemCount(rec)
+    if n = 0 then return
+    i = DKL_Clamp(DKL_Round(idx), 0, n - 1)
+    st = DKV_UiState(r, rec.path)
+    if st.selectedTab = i and rec.layout.tabs.selected = i then return
+    st.selectedTab = i
+    DKV_Relayout(r)
+    DKV_ViewEvent(r, "tab_selected", rec.path, { item: i })
+end sub
+
+' Absolute rect of the tab title bar (focus target of a tabs div).
+function DKV_TabBarRect(r as object, rec as object) as object
+    a = DKV_AbsRect(r, rec)
+    tb = rec.layout.tabs
+    if tb = invalid then return a
+    return { x: a.x, y: a.y, w: a.w, h: DKL_Min(a.h, tb.barHeight + rec.layout.paddings.top) }
+end function

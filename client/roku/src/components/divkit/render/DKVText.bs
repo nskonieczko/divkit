@@ -1,0 +1,406 @@
+' DivKit SceneGraph renderer: text (div-text) and font handling.
+
+' Returns a pkg font uri for a family / weight from options.fonts or "" for the system font.
+' options.fonts = { "<family>": "pkg:/fonts/x.ttf" | { light, regular, medium, bold }, default: ... }
+function DKV_FontUri(fonts as dynamic, family as string, weight as string) as string
+    if type(fonts) <> "roAssociativeArray" then return ""
+    entry = invalid
+    if family <> "" then entry = fonts[family]
+    if entry = invalid then entry = fonts["default"]
+    if DKL_IsString(entry) then return entry
+    if DKL_IsAA(entry)
+        u = entry[weight]
+        if u = invalid and weight = "light" then u = entry["regular"]
+        if u = invalid and weight = "medium" then u = entry["bold"]
+        if u = invalid then u = entry["regular"]
+        if DKL_IsString(u) then return u
+    end if
+    return ""
+end function
+
+function DKV_SystemFont(weight as string) as string
+    if weight = "bold" or weight = "medium" then return "font:MediumBoldSystemFont"
+    return "font:MediumSystemFont"
+end function
+
+sub DKV_ApplyFont(label as object, fonts as dynamic, weight as string, family as string, size as dynamic)
+    sz = DKL_Round(size)
+    if sz < 1 then sz = 1
+    uri = DKV_FontUri(fonts, family, weight)
+    if uri <> ""
+        f = CreateObject("roSGNode", "Font")
+        f.uri = uri
+        f.size = sz
+        label.font = f
+    else
+        if not label.hasField("font") then return
+        label.font = DKV_SystemFont(weight)
+        if label.font <> invalid then label.font.size = sz
+    end if
+end sub
+
+' ctx.measureText implementation backed by a SceneGraph Label (called with m = layout ctx).
+function DKV_MeasureText(props as object, maxWidth as dynamic) as object
+    text = props.text
+    if text = invalid then text = ""
+    weight = props.fontWeight
+    if weight = invalid then weight = "regular"
+    family = props.fontFamily
+    if family = invalid then family = ""
+    maxLines = props.maxLines
+    if maxLines = invalid then maxLines = 0
+    lineHeight = DKL_Num(props.lineHeight, 0)
+    letterSpacing = DKL_Num(props.letterSpacing, 0)
+    key = text + "|" + DKL_FormatNumber(props.fontSize) + "|" + weight + "|" + family + "|" + DKL_FormatNumber(lineHeight) + "|" + DKL_FormatNumber(letterSpacing) + "|" + maxLines.ToStr() + "|" + DKL_FormatNumber(maxWidth)
+    cache = m.dkvCache
+    if cache <> invalid and cache[key] <> invalid then return cache[key]
+
+    label = m.dkvLabel
+    DKV_ApplyFont(label, m.dkvFonts, weight, family, props.fontSize)
+    label.lineSpacing = 0
+    label.maxLines = 0
+    label.wrap = false
+    label.width = 0
+    label.height = 0
+    label.text = "Ag"
+    glyphH = label.boundingRect().height
+    if glyphH <= 0 then glyphH = props.fontSize
+
+    lines = 0
+    width = 0.0
+    for each para in text.Split(Chr(10))
+        label.wrap = false
+        label.width = 0
+        label.text = para
+        pw = 0.0
+        if para <> "" then pw = label.boundingRect().width + letterSpacing * Len(para)
+        if maxWidth >= 0 and pw > maxWidth
+            label.wrap = true
+            label.width = DKL_Max(1, maxWidth)
+            label.text = para
+            bh = label.boundingRect().height
+            n = DKL_Round(bh / glyphH)
+            if n < 1 then n = 1
+            lines = lines + n
+            pw = maxWidth
+        else
+            lines = lines + 1
+        end if
+        if pw > width then width = pw
+    end for
+    if lines < 1 then lines = 1
+    if maxLines > 0 and lines > maxLines then lines = maxLines
+    pitch = lineHeight
+    if pitch <= 0 then pitch = DKL_Max(glyphH, props.fontSize * 1.2)
+    res = { width: Int(width + 0.999), height: lines * pitch, lines: lines, lineHeight: pitch, glyphHeight: glyphH }
+    if text = "" then res.width = 0
+    if cache <> invalid then cache[key] = res
+    return res
+end function
+
+' Plain measurement helper with the renderer's label.
+function DKV_TextWidth(r as object, text as string, style as object) as dynamic
+    ctx = { dkvLabel: r.measureLabel, dkvFonts: r.options.fonts, dkvCache: r.textCache, measureText: DKV_MeasureText }
+    p = { text: text, fontSize: style.fontSize, fontWeight: style.fontWeight, fontFamily: style.fontFamily, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, maxLines: 1 }
+    return ctx.measureText(p, -1).width
+end function
+
+function DKV_LineMetrics(r as object, style as object) as object
+    ctx = { dkvLabel: r.measureLabel, dkvFonts: r.options.fonts, dkvCache: r.textCache, measureText: DKV_MeasureText }
+    p = { text: "Ag", fontSize: style.fontSize, fontWeight: style.fontWeight, fontFamily: style.fontFamily, lineHeight: style.lineHeight, letterSpacing: 0, maxLines: 1 }
+    return ctx.measureText(p, -1)
+end function
+
+function DKV_HorizAlign(r as object, v as dynamic) as string
+    if v = "center" then return "center"
+    rtl = r.options.rtl
+    if v = "right" or (v = "end" and not rtl) or (v = "start" and rtl) then return "right"
+    if v = "left" or v = "start" or v = "end" then return "left"
+    if rtl then return "right"
+    return "left"
+end function
+
+function DKV_VertAlign(v as dynamic) as string
+    if v = "center" then return "center"
+    if v = "bottom" then return "bottom"
+    return "top"
+end function
+
+' Creates or updates a Label for a text style inside a box.
+sub DKV_SetupLabel(r as object, label as object, style as object, text as string, x as dynamic, y as dynamic, w as dynamic, h as dynamic, color as dynamic, hAlign as string, vAlign as string)
+    metrics = DKV_LineMetrics(r, style)
+    lead = DKL_Max(0, metrics.lineHeight - metrics.glyphHeight)
+    DKV_ApplyFont(label, r.options.fonts, style.fontWeight, style.fontFamily, style.fontSize)
+    label.text = text
+    label.color = DKV_Color(color, "#FF000000")
+    label.translation = [DKL_Round(x), DKL_Round(y + lead / 2.0)]
+    label.width = DKL_Max(1, DKL_Round(w))
+    label.height = DKL_Max(1, DKL_Round(h - lead))
+    label.lineSpacing = lead
+    label.horizAlign = hAlign
+    label.vertAlign = vAlign
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-text
+
+sub DKV_UpdateText(r as object, rec as object)
+    ln = rec.layout
+    div = rec.div
+    style = DKL_TextStyle(DKV_UnitCtx(r), div)
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    rec.ext.label = invalid
+    pad = ln.paddings
+    cx = pad.left
+    cy = pad.top
+    cw = ln.contentW
+    ch = ln.contentH
+    color = style.color
+    if rec.focused and DKL_Get(div, "focused_text_color") <> invalid then color = DKL_Get(div, "focused_text_color")
+    grad = DKL_Get(div, "text_gradient")
+    if DKL_IsAA(grad)
+        stops = DKL_GradientStops(grad)
+        if stops.Count() > 0 then color = DKV_ColorFromParsed(DKL_GradientColorAt(stops, 0.5))
+    end if
+    hAlign = DKV_HorizAlign(r, DKL_Get(div, "text_alignment_horizontal", "start"))
+    vAlign = DKV_VertAlign(DKL_Get(div, "text_alignment_vertical", "top"))
+    singleLine = ln.textLines = invalid or ln.textLines <= 1
+
+    ranges = DKL_Arr(DKL_Get(div, "ranges"))
+    styled = DKV_HasStyledRanges(ranges)
+
+    shadow = DKL_Get(div, "text_shadow")
+    if DKL_IsAA(shadow) and style.text <> ""
+        ux = DKV_UnitCtx(r)
+        off = DKL_Get(shadow, "offset")
+        ox = DKL_FixedPx(ux, DKL_Get(off, "x"), 0)
+        oy = DKL_FixedPx(ux, DKL_Get(off, "y"), 0)
+        sl = CreateObject("roSGNode", "Label")
+        DKV_SetupLabel(r, sl, style, style.text, cx + ox, cy + oy, cw, ch, DKL_Get(shadow, "color", "#FF000000"), hAlign, vAlign)
+        DKV_LabelLines(sl, style, ln)
+        sl.opacity = DKL_Clamp(DKL_NumField(shadow, "alpha", 0.19), 0, 1)
+        layer.appendChild(sl)
+    end if
+
+    if styled
+        label = CreateObject("roSGNode", "MultiStyleLabel")
+        DKV_SetupLabel(r, label, style, style.text, cx, cy, cw, ch, color, hAlign, vAlign)
+        DKV_ApplyRanges(r, label, style, ranges, color)
+    else
+        label = CreateObject("roSGNode", "Label")
+        DKV_SetupLabel(r, label, style, style.text, cx, cy, cw, ch, color, hAlign, vAlign)
+    end if
+    DKV_LabelLines(label, style, ln)
+    ell = DKL_Get(div, "ellipsis")
+    if DKL_IsAA(ell) and DKL_IsString(DKL_Get(ell, "text")) and label.hasField("ellipsisText") then label.ellipsisText = ell.text
+    layer.appendChild(label)
+    rec.ext.label = label
+
+    ' Decorations measured on a single line (underline / strike / range backgrounds / images).
+    if singleLine and style.text <> ""
+        textW = DKV_TextWidth(r, style.text, style)
+        startX = cx
+        if hAlign = "center"
+            startX = cx + (cw - textW) / 2.0
+        else if hAlign = "right"
+            startX = cx + cw - textW
+        end if
+        metrics = DKV_LineMetrics(r, style)
+        lineTop = cy
+        if vAlign = "center"
+            lineTop = cy + (ch - metrics.lineHeight) / 2.0
+        else if vAlign = "bottom"
+            lineTop = cy + ch - metrics.lineHeight
+        end if
+        lineBox = { x: startX, top: lineTop, height: metrics.lineHeight, glyph: metrics.glyphHeight }
+        for each rg in ranges
+            DKV_DrawRangeDecor(r, layer, style, rg, lineBox, color, label)
+        end for
+        whole = { start: 0, underline: DKL_Get(div, "underline"), strike: DKL_Get(div, "strike") }
+        whole["end"] = Len(style.text)
+        DKV_DrawRangeDecor(r, layer, style, whole, lineBox, color, invalid)
+        DKV_DrawInlineImages(r, layer, style, DKL_Arr(DKL_Get(div, "images")), lineBox)
+    else if style.text = ""
+        DKV_DrawInlineImages(r, layer, style, DKL_Arr(DKL_Get(div, "images")), { x: cx, top: cy, height: ch, glyph: ch })
+    end if
+end sub
+
+sub DKV_LabelLines(label as object, style as object, ln as object)
+    maxLines = style.maxLines
+    label.wrap = maxLines <> 1 and ln.textLines <> invalid and ln.textLines > 1
+    if maxLines > 0 then label.maxLines = maxLines
+end sub
+
+function DKV_ColorFromParsed(c as object) as string
+    return "#" + DKV_Hex2(c.a) + DKV_Hex2(c.r) + DKV_Hex2(c.g) + DKV_Hex2(c.b)
+end function
+
+function DKV_HasStyledRanges(ranges as object) as boolean
+    for each rg in ranges
+        for each k in ["font_size", "font_weight", "font_weight_value", "text_color", "font_family"]
+            if DKL_Get(rg, k) <> invalid then return true
+        end for
+    end for
+    return false
+end function
+
+' Builds MultiStyleLabel markup from (possibly overlapping) ranges.
+sub DKV_ApplyRanges(r as object, label as object, style as object, ranges as object, baseColor as dynamic)
+    text = style.text
+    n = Len(text)
+    cuts = { "0": true }
+    cuts[n.ToStr()] = true
+    for each rg in ranges
+        s = DKL_Clamp(DKL_Round(DKL_NumField(rg, "start", 0)), 0, n)
+        e = DKL_Clamp(DKL_Round(DKL_NumField(rg, "end", n)), 0, n)
+        cuts[s.ToStr()] = true
+        cuts[e.ToStr()] = true
+    end for
+    points = []
+    for each k in cuts
+        points.Push(Val(k))
+    end for
+    points.Sort()
+    ux = DKV_UnitCtx(r)
+    styles = {}
+    styles["default"] = { fontUri: DKV_StyleFontUri(r, style.fontFamily, style.fontWeight), fontSize: DKL_Round(style.fontSize), color: DKV_ColorString(baseColor) }
+    markup = ""
+    for i = 0 to points.Count() - 2
+        s = points[i]
+        e = points[i + 1]
+        if e > s
+            seg = Mid(text, s + 1, e - s)
+            fontSize = style.fontSize
+            weight = style.fontWeight
+            family = style.fontFamily
+            color = baseColor
+            touched = false
+            for each rg in ranges
+                rs = DKL_NumField(rg, "start", 0)
+                re = DKL_NumField(rg, "end", n)
+                if rs <= s and re >= e
+                    if DKL_IsNumber(DKL_Get(rg, "font_size"))
+                        fontSize = DKL_ToPx(ux, rg.font_size, DKL_StrField(rg, "font_size_unit", "sp"))
+                        touched = true
+                    end if
+                    if DKL_Get(rg, "font_weight") <> invalid or DKL_Get(rg, "font_weight_value") <> invalid
+                        weight = DKL_FontWeight(rg)
+                        touched = true
+                    end if
+                    if DKL_IsString(DKL_Get(rg, "font_family"))
+                        family = rg.font_family
+                        touched = true
+                    end if
+                    if DKL_Get(rg, "text_color") <> invalid
+                        color = rg.text_color
+                        touched = true
+                    end if
+                end if
+            end for
+            if touched
+                tag = "s" + i.ToStr()
+                styles[tag] = { fontUri: DKV_StyleFontUri(r, family, weight), fontSize: DKL_Round(fontSize), color: DKV_ColorString(color) }
+                markup = markup + "<" + tag + ">" + seg + "</" + tag + ">"
+            else
+                markup = markup + seg
+            end if
+        end if
+    end for
+    label.drawingStyles = styles
+    label.text = markup
+end sub
+
+function DKV_StyleFontUri(r as object, family as string, weight as string) as string
+    uri = DKV_FontUri(r.options.fonts, family, weight)
+    if uri = "" then uri = DKV_SystemFont(weight)
+    return uri
+end function
+
+' Range background / border / underline / strike on a single text line.
+sub DKV_DrawRangeDecor(r as object, layer as object, style as object, rg as object, lineBox as object, textColor as dynamic, label as dynamic)
+    n = Len(style.text)
+    s = DKL_Clamp(DKL_Round(DKL_NumField(rg, "start", 0)), 0, n)
+    e = DKL_Clamp(DKL_Round(DKL_NumField(rg, "end", n)), 0, n)
+    if e <= s then return
+    bg = DKL_Get(rg, "background")
+    border = DKL_Get(rg, "border")
+    underline = DKL_Get(rg, "underline") = "single"
+    strike = DKL_Get(rg, "strike") = "single"
+    if bg = invalid and border = invalid and not underline and not strike then return
+    x0 = lineBox.x + DKV_TextWidth(r, Left(style.text, s), style)
+    x1 = lineBox.x + DKV_TextWidth(r, Left(style.text, e), style)
+    w = x1 - x0
+    if w <= 0 then return
+    color = DKV_Color(DKL_Get(rg, "text_color", textColor), "#FF000000")
+    if DKL_IsAA(bg) and DKL_StrField(bg, "type") = "solid"
+        radii = DKL_CornerRadii(DKV_UnitCtx(r), border, w, lineBox.height)
+        bgLayer = DKV_NewNode("Group")
+        DKV_FillRounded(bgLayer, x0, lineBox.top, w, lineBox.height, DKV_Color(DKL_Get(bg, "color")), radii)
+        layer.insertChild(bgLayer, 0)
+    end if
+    if DKL_IsAA(border) and DKL_IsAA(DKL_Get(border, "stroke"))
+        radii = DKL_CornerRadii(DKV_UnitCtx(r), border, w, lineBox.height)
+        DKV_DrawStroke(r, layer, x0, lineBox.top, w, lineBox.height, border.stroke, radii)
+    end if
+    thickness = DKL_Max(1, DKL_Round(style.fontSize / 14.0))
+    glyphTop = lineBox.top + (lineBox.height - lineBox.glyph) / 2.0
+    if underline then DKV_Rect(layer, x0, DKL_Round(glyphTop + lineBox.glyph * 0.92), w, thickness, color)
+    if strike then DKV_Rect(layer, x0, DKL_Round(glyphTop + lineBox.glyph * 0.55), w, thickness, color)
+end sub
+
+sub DKV_DrawInlineImages(r as object, layer as object, style as object, images as object, lineBox as object)
+    if images.Count() = 0 then return
+    ux = DKV_UnitCtx(r)
+    cursorX = lineBox.x
+    for each img in images
+        w = DKL_FixedPx(ux, DKL_Get(img, "width"), 20)
+        h = DKL_FixedPx(ux, DKL_Get(img, "height"), 20)
+        x = cursorX
+        if style.text <> ""
+            x = lineBox.x + DKV_TextWidth(r, Left(style.text, DKL_Round(DKL_NumField(img, "start", 0))), style)
+        else
+            cursorX = cursorX + w
+        end if
+        y = lineBox.top + (lineBox.height - h) / 2.0
+        p = DKV_NewNode("Poster", { translation: [DKL_Round(x), DKL_Round(y)], width: w, height: h, loadDisplayMode: "scaleToFit" })
+        tint = DKL_Get(img, "tint_color")
+        if tint <> invalid
+            ca = DKV_SplitAlpha(DKV_Color(tint))
+            p.blendColor = ca.rgb
+        end if
+        url = DKL_Get(img, "url")
+        if DKL_IsString(url) and r.options.loadImages then p.uri = url
+        layer.appendChild(p)
+    end for
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' div-separator
+
+sub DKV_UpdateSeparator(r as object, rec as object)
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    ln = rec.layout
+    st = DKL_Get(rec.div, "delimiter_style")
+    color = DKV_Color(DKL_Get(st, "color", "#14000000"))
+    t = DKL_Max(1, DKL_Round(DKV_Px(r, 1)))
+    pad = ln.paddings
+    if DKL_StrField(st, "orientation", "horizontal") = "vertical"
+        DKV_Rect(layer, DKL_Round(pad.left + (ln.contentW - t) / 2.0), pad.top, t, DKL_Round(ln.contentH), color)
+    else
+        DKV_Rect(layer, pad.left, DKL_Round(pad.top + (ln.contentH - t) / 2.0), DKL_Round(ln.contentW), t, color)
+    end if
+end sub
+
+' Container separators computed by the layout engine.
+sub DKV_DrawSeparators(r as object, rec as object)
+    seps = rec.layout.separators
+    if (seps = invalid or seps.Count() = 0) and rec.ext.layer = invalid then return
+    layer = DKV_TypeLayer(rec)
+    DKV_ClearGroup(layer)
+    if seps = invalid then return
+    for each s in seps
+        DKV_DrawShape(r, layer, s.x, s.y, s.w, s.h, s.drawable)
+    end for
+end sub

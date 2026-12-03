@@ -1,0 +1,70 @@
+' DKRenderer component glue: exposes the DKV_* renderer through fields and callFunc.
+
+sub init()
+    m.dkv = invalid
+end sub
+
+function DKR_State() as object
+    if m.dkv = invalid
+        host = {
+            owner: m.top
+            createCustom: DKR_HostCreateCustom
+            updateCustom: DKR_HostUpdateCustom
+        }
+        m.dkv = DKV_Create(m.top, host, m.top.options)
+        m.dkv.eventNode = m.top
+    end if
+    return m.dkv
+end function
+
+function DKR_HostCreateCustom(div as object, width as dynamic, height as dynamic) as dynamic
+    factory = m.owner.customFactory
+    if factory = invalid then return invalid
+    return factory.callFunc("createCustom", { div: div, width: width, height: height })
+end function
+
+sub DKR_HostUpdateCustom(node as object, div as object, width as dynamic, height as dynamic)
+    factory = m.owner.customFactory
+    if factory = invalid then return
+    factory.callFunc("updateCustom", { node: node, div: div, width: width, height: height })
+end sub
+
+sub DKR_OnTree()
+    DKV_Render(DKR_State(), m.top.tree)
+end sub
+
+sub DKR_OnViewAction()
+    a = m.top.viewAction
+    if a = invalid or not DKL_IsString(a.name) then return
+    DKV_ViewAction(DKR_State(), a.name, a.args)
+end sub
+
+' callFunc("render", tree)
+function render(tree as object) as object
+    r = DKR_State()
+    DKV_Render(r, tree)
+    return DKV_Stats(r)
+end function
+
+' callFunc("handleKey", { key, press }) -> boolean
+function handleKey(args as object) as boolean
+    return DKV_HandleKey(DKR_State(), args.key, args.press = true)
+end function
+
+' callFunc("viewActionCall", { name, args }) -> boolean
+function viewActionCall(args as object) as boolean
+    return DKV_ViewAction(DKR_State(), args.name, args.args)
+end function
+
+function accessibilityTree(args = invalid as dynamic) as object
+    return DKV_AccessibilityTree(DKR_State())
+end function
+
+function getStats(args = invalid as dynamic) as object
+    return DKV_Stats(DKR_State())
+end function
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if m.dkv = invalid then return false
+    return DKV_HandleKey(m.dkv, key, press)
+end function

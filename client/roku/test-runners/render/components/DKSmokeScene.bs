@@ -1,0 +1,110 @@
+' Renders each card listed in pkg:/smoke/index.json and prints DKTEST lines.
+
+sub init()
+    index = ParseJson(ReadAsciiFile("pkg:/smoke/index.json"))
+    if index = invalid
+        print "DKTEST|FATAL|index.json missing"
+        m.top.done = true
+        return
+    end if
+    host = { actions: 0, onActions: DKS_OnActions }
+    for each name in index
+        DKS_RunOne(name, host)
+    end for
+    DKS_ComponentCheck()
+    print "DKTEST|DONE|" + index.Count().ToStr()
+    m.top.done = true
+end sub
+
+sub DKS_OnActions(actions as object, path as string, kind as string)
+    m.actions = m.actions + 1
+end sub
+
+sub DKS_RunOne(name as string, host as object)
+    reason = ""
+    info = {}
+    try
+        data = ParseJson(ReadAsciiFile("pkg:/smoke/cards/" + name))
+        div = invalid
+        if data <> invalid and data.card <> invalid and type(data.card.states) = "roArray" and data.card.states.Count() > 0
+            div = data.card.states[0].div
+        end if
+        if type(div) <> "roAssociativeArray"
+            reason = "no root div"
+        else
+            container = CreateObject("roSGNode", "Group")
+            m.top.appendChild(container)
+            r = DKV_Create(container, host, { animations: false, loadImages: false, disableMedia: true })
+            m.dkv = r
+            DKV_Render(r, div)
+            ' Exercise a second render (node reuse) and D-pad navigation.
+            DKV_Render(r, div)
+            for each k in ["down", "right", "up", "left"]
+                DKV_HandleKey(r, k, true)
+                DKV_HandleKey(r, k, false)
+            end for
+            reason = DKS_Check(r)
+            info = DKV_Stats(r)
+            DKV_Destroy(r)
+            m.top.removeChild(container)
+            m.dkv = invalid
+        end if
+    catch e
+        reason = "crash: " + DKS_OneLine(e.message)
+        if type(e.backtrace) = "roArray" and e.backtrace.Count() > 0
+            bt = e.backtrace[e.backtrace.Count() - 1]
+            if type(bt) = "roAssociativeArray" then reason = reason + " @" + DKS_OneLine(FormatJson({ f: bt.function, l: bt.line_number }))
+        end if
+        m.dkv = invalid
+    end try
+    if reason = ""
+        print "DKTEST|PASS|" + name + "|" + DKS_OneLine(FormatJson({ records: info.records, nodes: info.sgNodes, w: info.width, h: info.height, focus: info.focusables }))
+    else
+        print "DKTEST|FAIL|" + name + "|" + reason
+    end if
+end sub
+
+function DKS_OneLine(s as dynamic) as string
+    if type(s) <> "roString" and type(s) <> "String" then return "?"
+    return s.Replace(Chr(10), " ").Replace("|", "/")
+end function
+
+function DKS_Bad(v as dynamic) as boolean
+    if v = invalid then return true
+    if v <> v then return true
+    return v < -100000 or v > 100000
+end function
+
+function DKS_Check(r as object) as string
+    st = DKV_Stats(r)
+    if st.records <= 0 then return "no records"
+    if st.sgNodes <= 1 then return "no SceneGraph nodes"
+    if DKS_Bad(st.width) or DKS_Bad(st.height) then return "bad root size " + Str(st.width) + "x" + Str(st.height)
+    for each p in r.nodes
+        rec = r.nodes[p]
+        if DKS_Bad(rec.x) or DKS_Bad(rec.y) or DKS_Bad(rec.w) or DKS_Bad(rec.h) then return "bad bounds at " + p
+        if rec.w < 0 or rec.h < 0 then return "negative size at " + p
+    end for
+    return ""
+end function
+
+' Exercises the DKRenderer component interface (fields + callFunc).
+sub DKS_ComponentCheck()
+    reason = ""
+    try
+        node = CreateObject("roSGNode", "DKRenderer")
+        node.options = { animations: false, loadImages: false }
+        m.top.appendChild(node)
+        node.tree = { type: "container", items: [{ type: "text", text: "a", actions: [{ log_id: "x" }] }] }
+        st = node.callFunc("getStats", {})
+        if st = invalid or st.records <> 2 then reason = "unexpected stats " + FormatJson(st)
+        if reason = "" and not node.callFunc("handleKey", { key: "OK", press: true }) then reason = "OK not handled"
+        node.callFunc("handleKey", { key: "OK", press: false })
+        ev = node.event
+        if reason = "" and (ev = invalid or ev.type <> "actions") then reason = "no actions event"
+        m.top.removeChild(node)
+    catch e
+        reason = "crash: " + DKS_OneLine(e.message)
+    end try
+    if reason = "" then print "DKTEST|PASS|component" else print "DKTEST|FAIL|component|" + reason
+end sub

@@ -1,0 +1,4 @@
+{
+  "description": "Cards of test_data/snapshot_test_data and test_data/samples that the Roku render smoke test (scripts/run-render-tests.js) is known to fail. Entries: { \"id\": \"<path relative to test_data>\", \"reason\": \"...\" }.",
+  "failures": []
+}

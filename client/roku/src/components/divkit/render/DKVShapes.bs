@@ -1,0 +1,433 @@
+' DivKit SceneGraph renderer: shapes, backgrounds, borders and shadows.
+'
+' SceneGraph Rectangles have no rounded corners, so rounded fills are decomposed into
+' non-overlapping pieces: four quarter-disk Posters (white masks tinted with blendColor) and
+' up to five Rectangles. Strokes use quarter-ring masks (16 inner/outer radius ratios).
+' Linear gradients are drawn as colored strips in a rotated, clipped Group (axis-aligned
+' gradients follow rounded corners slice by slice); radial gradients as concentric tinted
+' circles. Shadows use a blurred nine-patch.
+
+function DKV_AssetUri(name as string) as string
+    return "pkg:/components/divkit/render/assets/" + name
+end function
+
+sub DKV_ApplyDecorations(r as object, rec as object)
+    div = rec.div
+    border = DKL_Get(div, "border")
+    bgs = DKL_Get(div, "background")
+    focus = DKL_Get(div, "focus")
+    if rec.focused and DKL_IsAA(focus)
+        fb = DKL_Get(focus, "background")
+        if DKL_IsArray(fb) then bgs = fb
+        fbr = DKL_Get(focus, "border")
+        if DKL_IsAA(fbr) then border = fbr
+    end if
+    sig = FormatJson({ b: bgs, r: border, w: rec.w, h: rec.h })
+    if sig = rec.decoSig then return
+    rec.decoSig = sig
+    DKV_ClearGroup(rec.deco)
+    DKV_ClearGroup(rec.border)
+    w = rec.w
+    h = rec.h
+    if w <= 0 or h <= 0 then return
+    radii = DKL_CornerRadii(DKV_UnitCtx(r), border, w, h)
+    if DKL_IsAA(border)
+        sh = DKL_Get(border, "shadow")
+        if DKL_IsAA(sh) or DKL_BoolField(border, "has_shadow", false)
+            DKV_DrawShadow(r, rec.deco, w, h, sh)
+        end if
+    end if
+    for each bg in DKL_Arr(bgs)
+        DKV_DrawBackground(r, rec.deco, 0, 0, w, h, bg, radii)
+    end for
+    if DKL_IsAA(border)
+        stroke = DKL_Get(border, "stroke")
+        if DKL_IsAA(stroke) then DKV_DrawStroke(r, rec.border, 0, 0, w, h, stroke, radii)
+    end if
+end sub
+
+sub DKV_DrawBackground(r as object, parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, bg as dynamic, radii as object)
+    t = DKL_StrField(bg, "type")
+    if t = "solid"
+        DKV_FillRounded(parent, x, y, w, h, DKV_Color(DKL_Get(bg, "color")), radii)
+    else if t = "gradient"
+        DKV_LinearGradient(parent, x, y, w, h, bg, radii)
+    else if t = "radial_gradient"
+        DKV_RadialGradient(r, parent, x, y, w, h, bg, radii)
+    else if t = "image" or t = "nine_patch_image"
+        url = DKL_Get(bg, "image_url")
+        if not DKL_IsString(url) or not r.options.loadImages then return
+        clip = DKV_NewNode("Group", { translation: [x, y], clippingRect: [0, 0, w, h] })
+        p = DKV_NewNode("Poster", { width: w, height: h, loadDisplayMode: "scaleToFill" })
+        if t = "image"
+            p.opacity = DKL_Clamp(DKL_NumField(bg, "alpha", 1), 0, 1)
+            sc = DKL_StrField(bg, "scale", "fill")
+            if sc = "fill"
+                p.loadDisplayMode = "scaleToZoom"
+            else if sc = "fit"
+                p.loadDisplayMode = "scaleToFit"
+            else if sc = "no_scale"
+                p.loadDisplayMode = "noScale"
+            end if
+        end if
+        p.uri = url
+        clip.appendChild(p)
+        parent.appendChild(clip)
+    end if
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Rounded rectangles
+
+function DKV_IntRadii(radii as dynamic) as object
+    if radii = invalid then return { tl: 0, tr: 0, br: 0, bl: 0 }
+    return { tl: DKL_Round(radii.tl), tr: DKL_Round(radii.tr), br: DKL_Round(radii.br), bl: DKL_Round(radii.bl) }
+end function
+
+function DKV_HasRadius(radii as dynamic) as boolean
+    if radii = invalid then return false
+    return radii.tl >= 0.5 or radii.tr >= 0.5 or radii.br >= 0.5 or radii.bl >= 0.5
+end function
+
+' Opaque version of a Roku color and its alpha (0..1) for Poster blendColor + opacity.
+function DKV_SplitAlpha(color as integer) as object
+    a = color and &hFF
+    return { rgb: (color and &hFFFFFF00) or &hFF, alpha: a / 255.0 }
+end function
+
+function DKV_Mask(parent as object, name as string, x as dynamic, y as dynamic, w as dynamic, h as dynamic, color as integer) as object
+    ca = DKV_SplitAlpha(color)
+    p = CreateObject("roSGNode", "Poster")
+    p.loadDisplayMode = "scaleToFill"
+    p.translation = [x, y]
+    p.width = w
+    p.height = h
+    p.blendColor = ca.rgb
+    p.opacity = ca.alpha
+    p.uri = DKV_AssetUri(name)
+    parent.appendChild(p)
+    return p
+end function
+
+' Fills a rounded rectangle with non-overlapping pieces.
+sub DKV_FillRounded(parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, color as integer, radii = invalid as dynamic)
+    if w <= 0 or h <= 0 or (color and &hFF) = 0 then return
+    x = DKL_Round(x)
+    y = DKL_Round(y)
+    w = DKL_Round(w)
+    h = DKL_Round(h)
+    rd = DKV_IntRadii(radii)
+    if rd.tl = 0 and rd.tr = 0 and rd.br = 0 and rd.bl = 0
+        DKV_Rect(parent, x, y, w, h, color)
+        return
+    end if
+    top = DKL_Max(rd.tl, rd.tr)
+    bottom = DKL_Max(rd.bl, rd.br)
+    if rd.tl > 0 then DKV_Mask(parent, "dk_ring_tl_0.png", x, y, rd.tl, rd.tl, color)
+    if rd.tr > 0 then DKV_Mask(parent, "dk_ring_tr_0.png", x + w - rd.tr, y, rd.tr, rd.tr, color)
+    if rd.br > 0 then DKV_Mask(parent, "dk_ring_br_0.png", x + w - rd.br, y + h - rd.br, rd.br, rd.br, color)
+    if rd.bl > 0 then DKV_Mask(parent, "dk_ring_bl_0.png", x, y + h - rd.bl, rd.bl, rd.bl, color)
+    ' top band
+    if top > 0
+        DKV_RectIf(parent, x + rd.tl, y, w - rd.tl - rd.tr, top, color)
+        DKV_RectIf(parent, x, y + rd.tl, rd.tl, top - rd.tl, color)
+        DKV_RectIf(parent, x + w - rd.tr, y + rd.tr, rd.tr, top - rd.tr, color)
+    end if
+    DKV_RectIf(parent, x, y + top, w, h - top - bottom, color)
+    if bottom > 0
+        DKV_RectIf(parent, x + rd.bl, y + h - bottom, w - rd.bl - rd.br, bottom, color)
+        DKV_RectIf(parent, x, y + h - bottom, rd.bl, bottom - rd.bl, color)
+        DKV_RectIf(parent, x + w - rd.br, y + h - bottom, rd.br, bottom - rd.br, color)
+    end if
+end sub
+
+sub DKV_RectIf(parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, color as integer)
+    if w > 0 and h > 0 then DKV_Rect(parent, x, y, w, h, color)
+end sub
+
+' Stroke inside the rect. stroke = div-stroke { color, width, unit, style }.
+sub DKV_DrawStroke(r as object, parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, stroke as object, radii as dynamic)
+    color = DKV_Color(DKL_Get(stroke, "color"), "#FF000000")
+    sw = DKL_Round(DKL_ToPx(DKV_UnitCtx(r), DKL_Get(stroke, "width", 1), DKL_StrField(stroke, "unit", "dp")))
+    if sw <= 0 then return
+    dashed = DKL_StrField(DKL_Get(stroke, "style"), "type") = "dashed"
+    DKV_StrokeRect(parent, x, y, w, h, color, sw, radii, dashed)
+end sub
+
+sub DKV_StrokeRect(parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, color as integer, sw as integer, radii as dynamic, dashed = false as boolean)
+    x = DKL_Round(x)
+    y = DKL_Round(y)
+    w = DKL_Round(w)
+    h = DKL_Round(h)
+    if w <= 0 or h <= 0 then return
+    if sw * 2 >= w or sw * 2 >= h
+        DKV_FillRounded(parent, x, y, w, h, color, radii)
+        return
+    end if
+    rd = DKV_IntRadii(radii)
+    for each k in ["tl", "tr", "br", "bl"]
+        if rd[k] > 0 and rd[k] < sw then rd[k] = sw
+    end for
+    if dashed and not DKV_HasRadius(rd)
+        DKV_DashedLine(parent, x, y, w, sw, color, sw, true)
+        DKV_DashedLine(parent, x, y + h - sw, w, sw, color, sw, true)
+        DKV_DashedLine(parent, x, y + sw, h - sw * 2, sw, color, sw, false)
+        DKV_DashedLine(parent, x + w - sw, y + sw, h - sw * 2, sw, color, sw, false)
+        return
+    end if
+    ' edges (corners with zero radius are covered by the horizontal edges)
+    DKV_RectIf(parent, x + rd.tl, y, w - rd.tl - rd.tr, sw, color)
+    DKV_RectIf(parent, x + rd.bl, y + h - sw, w - rd.bl - rd.br, sw, color)
+    lt = rd.tl
+    if lt = 0 then lt = sw
+    lb = rd.bl
+    if lb = 0 then lb = sw
+    DKV_RectIf(parent, x, y + lt, sw, h - lt - lb, color)
+    rt = rd.tr
+    if rt = 0 then rt = sw
+    rb = rd.br
+    if rb = 0 then rb = sw
+    DKV_RectIf(parent, x + w - sw, y + rt, sw, h - rt - rb, color)
+    DKV_CornerRing(parent, "tl", x, y, rd.tl, sw, color)
+    DKV_CornerRing(parent, "tr", x + w - rd.tr, y, rd.tr, sw, color)
+    DKV_CornerRing(parent, "br", x + w - rd.br, y + h - rd.br, rd.br, sw, color)
+    DKV_CornerRing(parent, "bl", x, y + h - rd.bl, rd.bl, sw, color)
+end sub
+
+sub DKV_CornerRing(parent as object, corner as string, x as dynamic, y as dynamic, rc as integer, sw as integer, color as integer)
+    if rc <= 0 then return
+    k = 0
+    if sw < rc
+        k = DKL_Round(16.0 * (rc - sw) / rc)
+        if k < 1 then k = 1
+        if k > 15 then k = 15
+    end if
+    DKV_Mask(parent, "dk_ring_" + corner + "_" + k.ToStr() + ".png", x, y, rc, rc, color)
+end sub
+
+sub DKV_DashedLine(parent as object, x as dynamic, y as dynamic, length as dynamic, thickness as dynamic, color as integer, dash as dynamic, horizontal as boolean)
+    if dash < 1 then dash = 1
+    seg = dash * 3
+    gap = dash * 2
+    cursor = 0
+    while cursor < length
+        l = DKL_Min(seg, length - cursor)
+        if horizontal
+            DKV_Rect(parent, x + cursor, y, l, thickness, color)
+        else
+            DKV_Rect(parent, x, y + cursor, thickness, l, color)
+        end if
+        cursor = cursor + seg + gap
+    end while
+end sub
+
+' Simple drawable (div-drawable / div-shape) used by separators, indicators and sliders.
+' d = { shape: "rounded_rectangle" | "circle", radius, color, stroke }
+sub DKV_DrawShape(r as object, parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, d as object, colorOverride = invalid as dynamic)
+    if w <= 0 or h <= 0 then return
+    color = d.color
+    if colorOverride <> invalid then color = colorOverride
+    rad = d.radius
+    if d.shape = "circle" then rad = DKL_Min(w, h) / 2.0
+    if rad = invalid then rad = 0
+    rad = DKL_Min(rad, DKL_Min(w, h) / 2.0)
+    radii = { tl: rad, tr: rad, br: rad, bl: rad }
+    DKV_FillRounded(parent, x, y, w, h, DKV_Color(color), radii)
+    if DKL_IsAA(d.stroke)
+        DKV_DrawStroke(r, parent, x, y, w, h, d.stroke, radii)
+    end if
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Shadow
+
+sub DKV_DrawShadow(r as object, parent as object, w as dynamic, h as dynamic, sh as dynamic)
+    ux = DKV_UnitCtx(r)
+    alpha = 0.19
+    blur = DKV_Px(r, 2)
+    color = "#FF000000"
+    ox = 0.0
+    oy = 0.0
+    if DKL_IsAA(sh)
+        alpha = DKL_NumField(sh, "alpha", 0.19)
+        blur = DKL_ToPx(ux, DKL_Get(sh, "blur", 2))
+        color = DKL_Get(sh, "color", "#FF000000")
+        off = DKL_Get(sh, "offset")
+        if DKL_IsAA(off)
+            ox = DKL_FixedPx(ux, DKL_Get(off, "x"), 0)
+            oy = DKL_FixedPx(ux, DKL_Get(off, "y"), 0)
+        end if
+    else
+        oy = DKV_Px(r, 1)
+    end if
+    ca = DKV_SplitAlpha(DKV_Color(color, "#FF000000"))
+    ' The nine-patch ramp is 16px wide; centre it on the box edge and grow it with the blur radius.
+    grow = 8 + blur / 2.0
+    p = CreateObject("roSGNode", "Poster")
+    p.uri = DKV_AssetUri("dk_shadow.9.png")
+    p.translation = [DKL_Round(ox - grow), DKL_Round(oy - grow)]
+    p.width = DKL_Max(34, DKL_Round(w + grow * 2))
+    p.height = DKL_Max(34, DKL_Round(h + grow * 2))
+    p.blendColor = ca.rgb
+    p.opacity = DKL_Clamp(alpha * ca.alpha, 0, 1)
+    parent.appendChild(p)
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Gradients
+
+sub DKV_LinearGradient(parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, bg as object, radii as dynamic)
+    stops = DKL_GradientStops(bg)
+    if stops.Count() = 0 then return
+    if stops.Count() = 1
+        DKV_FillRounded(parent, x, y, w, h, DKV_PackParsed(stops[0].color), radii)
+        return
+    end if
+    angle = DKL_NumField(bg, "angle", 0)
+    a = angle mod 360
+    if a < 0 then a = a + 360
+    if a = 0 or a = 90 or a = 180 or a = 270
+        DKV_AxisGradient(parent, x, y, w, h, stops, a, radii)
+        return
+    end if
+    rad = a * 3.14159265358979 / 180.0
+    cs = Cos(rad)
+    sn = Sin(rad)
+    lp = Abs(w * cs) + Abs(h * sn)
+    diag = Sqr(w * w + h * h) + 2
+    clip = DKV_NewNode("Group", { translation: [x, y], clippingRect: [0, 0, w, h] })
+    inner = DKV_NewNode("Group", { translation: [w / 2.0, h / 2.0], rotation: rad })
+    clip.appendChild(inner)
+    n = DKL_Round(lp / 6)
+    if n < 2 then n = 2
+    if n > 64 then n = 64
+    sw = lp / n
+    first = DKV_PackParsed(stops[0].color)
+    last = DKV_PackParsed(stops[stops.Count() - 1].color)
+    DKV_Rect(inner, -diag / 2.0, -diag / 2.0, diag / 2.0 - lp / 2.0 + 1, diag, first)
+    for i = 0 to n - 1
+        c = DKV_PackParsed(DKL_GradientColorAt(stops, (i + 0.5) / n))
+        DKV_Rect(inner, -lp / 2.0 + i * sw, -diag / 2.0, sw + 0.5, diag, c)
+    end for
+    DKV_Rect(inner, lp / 2.0, -diag / 2.0, diag / 2.0 - lp / 2.0 + 1, diag, last)
+    parent.appendChild(clip)
+end sub
+
+' Gradient along an axis; slices follow rounded corners.
+sub DKV_AxisGradient(parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, stops as object, a as integer, radii as dynamic)
+    x = DKL_Round(x)
+    y = DKL_Round(y)
+    w = DKL_Round(w)
+    h = DKL_Round(h)
+    rd = DKV_IntRadii(radii)
+    alongY = (a = 90 or a = 270)
+    length = w
+    if alongY then length = h
+    if length <= 0 then return
+    cursor = 0
+    while cursor < length
+        ' thin slices inside corner zones, coarser ones in the middle
+        stepPx = 4
+        if length > 256 then stepPx = DKL_Round(length / 64)
+        if DKV_InCornerZone(rd, cursor, length, alongY) then stepPx = 2
+        if cursor + stepPx > length then stepPx = length - cursor
+        mid = cursor + stepPx / 2.0
+        t = mid / length
+        ' DivKit angle 0 = left -> right, 90 = bottom -> top, 180 = right -> left, 270 = top -> bottom
+        if a = 180 or a = 90 then t = 1 - t
+        color = DKV_PackParsed(DKL_GradientColorAt(stops, t))
+        ins = DKV_SliceInsets(rd, mid, length, alongY)
+        if alongY
+            DKV_RectIf(parent, x + ins.a, y + cursor, w - ins.a - ins.b, stepPx, color)
+        else
+            DKV_RectIf(parent, x + cursor, y + ins.a, stepPx, h - ins.a - ins.b, color)
+        end if
+        cursor = cursor + stepPx
+    end while
+end sub
+
+function DKV_InCornerZone(rd as object, cursor as dynamic, length as dynamic, alongY as boolean) as boolean
+    if alongY
+        startR = DKL_Max(rd.tl, rd.tr)
+        endR = DKL_Max(rd.bl, rd.br)
+    else
+        startR = DKL_Max(rd.tl, rd.bl)
+        endR = DKL_Max(rd.tr, rd.br)
+    end if
+    return cursor < startR or cursor + 2 > length - endR
+end function
+
+' Cross-axis insets { a (left/top), b (right/bottom) } of a slice at `mid` along the axis.
+function DKV_SliceInsets(rd as object, mid as dynamic, length as dynamic, alongY as boolean) as object
+    if alongY
+        a = DKL_Max(DKV_CornerInset(rd.tl, mid), DKV_CornerInset(rd.bl, length - mid))
+        b = DKL_Max(DKV_CornerInset(rd.tr, mid), DKV_CornerInset(rd.br, length - mid))
+    else
+        a = DKL_Max(DKV_CornerInset(rd.tl, mid), DKV_CornerInset(rd.tr, length - mid))
+        b = DKL_Max(DKV_CornerInset(rd.bl, mid), DKV_CornerInset(rd.br, length - mid))
+    end if
+    return { a: DKL_Round(a), b: DKL_Round(b) }
+end function
+
+' Horizontal inset of a circle corner of radius rc at distance d from the edge.
+function DKV_CornerInset(rc as dynamic, d as dynamic) as dynamic
+    if rc <= 0 or d >= rc then return 0
+    if d < 0 then d = 0
+    dy = rc - d
+    return rc - Sqr(DKL_Max(0, rc * rc - dy * dy))
+end function
+
+sub DKV_RadialGradient(r as object, parent as object, x as dynamic, y as dynamic, w as dynamic, h as dynamic, bg as object, radii as dynamic)
+    stops = DKL_GradientStops(bg)
+    if stops.Count() = 0 then return
+    ux = DKV_UnitCtx(r)
+    cx = DKV_RadialCenter(ux, DKL_Get(bg, "center_x"), w)
+    cy = DKV_RadialCenter(ux, DKL_Get(bg, "center_y"), h)
+    rv = DKL_Get(bg, "radius")
+    dxs = [cx, w - cx]
+    dys = [cy, h - cy]
+    farX = DKL_Max(Abs(dxs[0]), Abs(dxs[1]))
+    farY = DKL_Max(Abs(dys[0]), Abs(dys[1]))
+    nearX = DKL_Min(Abs(dxs[0]), Abs(dxs[1]))
+    nearY = DKL_Min(Abs(dys[0]), Abs(dys[1]))
+    radius = Sqr(farX * farX + farY * farY)
+    if DKL_IsAA(rv)
+        if DKL_StrField(rv, "type") = "fixed"
+            radius = DKL_ToPx(ux, DKL_Get(rv, "value", 0), DKL_StrField(rv, "unit", "dp"))
+        else
+            kind = DKL_StrField(rv, "value", "farthest_corner")
+            if kind = "nearest_corner"
+                radius = Sqr(nearX * nearX + nearY * nearY)
+            else if kind = "farthest_side"
+                radius = DKL_Max(farX, farY)
+            else if kind = "nearest_side"
+                radius = DKL_Min(nearX, nearY)
+            end if
+        end if
+    end if
+    last = DKV_PackParsed(stops[stops.Count() - 1].color)
+    DKV_FillRounded(parent, x, y, w, h, last, radii)
+    if radius <= 0 then return
+    clip = DKV_NewNode("Group", { translation: [x, y], clippingRect: [0, 0, w, h] })
+    n = DKL_Round(radius / 6)
+    if n < 2 then n = 2
+    if n > 24 then n = 24
+    for i = n to 1 step -1
+        ri = radius * i / n
+        c = DKV_PackParsed(DKL_GradientColorAt(stops, (i - 0.5) / n))
+        DKV_Mask(clip, "dk_circle.png", cx - ri, cy - ri, ri * 2, ri * 2, c)
+    end for
+    parent.appendChild(clip)
+end sub
+
+function DKV_RadialCenter(ux as object, v as dynamic, size as dynamic) as dynamic
+    if not DKL_IsAA(v) then return size / 2.0
+    if DKL_StrField(v, "type") = "fixed"
+        return DKL_ToPx(ux, DKL_Get(v, "value", 0), DKL_StrField(v, "unit", "dp"))
+    end if
+    return size * DKL_NumField(v, "value", 0.5)
+end function
+
+function DKV_PackParsed(c as object) as integer
+    return DKL_PackColor(c.r, c.g, c.b, c.a)
+end function

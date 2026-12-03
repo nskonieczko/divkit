@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKSmokeScene" extends="Scene">
+    <interface>
+        <field id="done" type="boolean" value="false" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLCommon.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLContext.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLFocus.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLLayout.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVCore.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVShapes.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVText.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVCollections.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVMedia.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVInputs.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVFocus.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVAnim.bs" />
+    <script type="text/brightscript" uri="pkg:/components/divkit/render/DKVOverlay.bs" />
+    <script type="text/brightscript" uri="DKSmokeScene.bs" />
+</component>

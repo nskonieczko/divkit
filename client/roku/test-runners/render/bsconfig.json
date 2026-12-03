@@ -1,0 +1,15 @@
+{
+  "rootDir": "../../src",
+  "files": [
+    "manifest",
+    "source/divkit/DKVersion.bs",
+    "source/divkit/layout/**/*",
+    "components/divkit/render/**/*",
+    { "src": "../test-runners/render/source/**/*", "dest": "source" },
+    { "src": "../test-runners/render/components/**/*", "dest": "components/smoke" }
+  ],
+  "stagingDir": "../../build/render-smoke",
+  "retainStagingDir": true,
+  "createPackage": false,
+  "diagnosticFilters": []
+}

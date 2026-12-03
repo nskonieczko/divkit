@@ -1,0 +1,321 @@
+' Pure helpers shared by the layout engine and the renderer (no SceneGraph, no `m` globals).
+
+function DKL_IsNumber(v as dynamic) as boolean
+    t = type(v)
+    return t = "Integer" or t = "roInt" or t = "roInteger" or t = "LongInteger" or t = "roLongInteger" or t = "Float" or t = "roFloat" or t = "Double" or t = "roDouble"
+end function
+
+function DKL_IsString(v as dynamic) as boolean
+    t = type(v)
+    return t = "String" or t = "roString"
+end function
+
+function DKL_IsAA(v as dynamic) as boolean
+    return type(v) = "roAssociativeArray"
+end function
+
+function DKL_IsArray(v as dynamic) as boolean
+    return type(v) = "roArray"
+end function
+
+' Safe key lookup that tolerates invalid / non-AA containers.
+function DKL_Get(aa as dynamic, key as string, def = invalid as dynamic) as dynamic
+    if type(aa) <> "roAssociativeArray" then return def
+    v = aa[key]
+    if v = invalid then return def
+    return v
+end function
+
+' Numeric value as Double (accepts Integer/LongInteger/Float/Double/numeric strings/booleans).
+function DKL_Num(v as dynamic, def = 0 as dynamic) as dynamic
+    if DKL_IsNumber(v) then return CDbl(v)
+    if DKL_IsString(v)
+        if v = "" then return def
+        return Val(v)
+    end if
+    t = type(v)
+    if t = "Boolean" or t = "roBoolean"
+        if v then return 1.0
+        return 0.0
+    end if
+    return def
+end function
+
+function DKL_NumField(aa as dynamic, key as string, def = 0 as dynamic) as dynamic
+    return DKL_Num(DKL_Get(aa, key), def)
+end function
+
+function DKL_Str(v as dynamic, def = "" as string) as string
+    if DKL_IsString(v) then return v
+    if DKL_IsNumber(v) then return DKL_FormatNumber(v)
+    t = type(v)
+    if t = "Boolean" or t = "roBoolean"
+        if v then return "true"
+        return "false"
+    end if
+    return def
+end function
+
+function DKL_StrField(aa as dynamic, key as string, def = "" as string) as string
+    return DKL_Str(DKL_Get(aa, key), def)
+end function
+
+' DivKit boolean_int: true/false, 1/0, "true"/"1".
+function DKL_Bool(v as dynamic, def = false as boolean) as boolean
+    t = type(v)
+    if t = "Boolean" or t = "roBoolean" then return v
+    if DKL_IsNumber(v) then return v <> 0
+    if DKL_IsString(v)
+        lv = LCase(v)
+        if lv = "true" or lv = "1" then return true
+        if lv = "false" or lv = "0" then return false
+    end if
+    return def
+end function
+
+function DKL_BoolField(aa as dynamic, key as string, def = false as boolean) as boolean
+    return DKL_Bool(DKL_Get(aa, key), def)
+end function
+
+function DKL_Arr(v as dynamic) as object
+    if type(v) = "roArray" then return v
+    return []
+end function
+
+function DKL_FormatNumber(v as dynamic) as string
+    if DKL_IsNumber(v)
+        d = CDbl(v)
+        if d = Int(d) and Abs(d) < 2147483647 then return Int(d).ToStr()
+        return Str(d).Trim()
+    end if
+    return ""
+end function
+
+function DKL_Round(v as dynamic) as integer
+    if v >= 0 then return Int(v + 0.5)
+    return -Int(-v + 0.5)
+end function
+
+function DKL_Max(a as dynamic, b as dynamic) as dynamic
+    if a > b then return a
+    return b
+end function
+
+function DKL_Min(a as dynamic, b as dynamic) as dynamic
+    if a < b then return a
+    return b
+end function
+
+function DKL_Clamp(v as dynamic, lo as dynamic, hi as dynamic) as dynamic
+    if v < lo then return lo
+    if v > hi then return hi
+    return v
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Units
+
+' Converts a DivKit value in `unit` ("dp" | "sp" | "px") to device pixels.
+function DKL_ToPx(ctx as object, value as dynamic, unit = "dp" as dynamic) as dynamic
+    v = DKL_Num(value, 0)
+    if unit = "px" then return v
+    if unit = "sp" then return v * ctx.scale * ctx.fontScale
+    return v * ctx.scale
+end function
+
+' Converts a div-fixed-size / div-dimension / div-size-unit-value object to pixels.
+function DKL_FixedPx(ctx as object, obj as dynamic, def = 0 as dynamic, defUnit = "dp" as string) as dynamic
+    if DKL_IsNumber(obj) then return DKL_ToPx(ctx, obj, defUnit)
+    if type(obj) <> "roAssociativeArray" then return DKL_ToPx(ctx, def, defUnit)
+    v = obj["value"]
+    if not DKL_IsNumber(v) then return DKL_ToPx(ctx, def, defUnit)
+    return DKL_ToPx(ctx, v, DKL_StrField(obj, "unit", defUnit))
+end function
+
+' Resolves div-edge-insets to physical pixels { left, top, right, bottom } honoring start/end + RTL.
+function DKL_Insets(ctx as object, ins as dynamic) as object
+    res = { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    if type(ins) <> "roAssociativeArray" then return res
+    unit = DKL_StrField(ins, "unit", "dp")
+    res.left = DKL_ToPx(ctx, DKL_Get(ins, "left", 0), unit)
+    res.right = DKL_ToPx(ctx, DKL_Get(ins, "right", 0), unit)
+    res.top = DKL_ToPx(ctx, DKL_Get(ins, "top", 0), unit)
+    res.bottom = DKL_ToPx(ctx, DKL_Get(ins, "bottom", 0), unit)
+    s = ins["start"]
+    e = ins["end"]
+    if ctx.rtl
+        if DKL_IsNumber(s) then res.right = DKL_ToPx(ctx, s, unit)
+        if DKL_IsNumber(e) then res.left = DKL_ToPx(ctx, e, unit)
+    else
+        if DKL_IsNumber(s) then res.left = DKL_ToPx(ctx, s, unit)
+        if DKL_IsNumber(e) then res.right = DKL_ToPx(ctx, e, unit)
+    end if
+    return res
+end function
+
+function DKL_ZeroInsets() as object
+    return { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Colors
+
+function DKL_HexDigit(c as string) as integer
+    code = Asc(c)
+    if code >= 48 and code <= 57 then return code - 48
+    if code >= 65 and code <= 70 then return code - 55
+    if code >= 97 and code <= 102 then return code - 87
+    return -1
+end function
+
+' Parses #RGB, #ARGB, #RRGGBB, #AARRGGBB into { r, g, b, a } (0..255) or invalid.
+function DKL_ParseColor(v as dynamic) as dynamic
+    if not DKL_IsString(v) then return invalid
+    s = v.Trim()
+    if Left(s, 1) = "#" then s = Mid(s, 2)
+    n = Len(s)
+    digits = []
+    for i = 1 to n
+        d = DKL_HexDigit(Mid(s, i, 1))
+        if d < 0 then return invalid
+        digits.Push(d)
+    end for
+    if n = 3
+        return { a: 255, r: digits[0] * 17, g: digits[1] * 17, b: digits[2] * 17 }
+    else if n = 4
+        return { a: digits[0] * 17, r: digits[1] * 17, g: digits[2] * 17, b: digits[3] * 17 }
+    else if n = 6
+        return { a: 255, r: digits[0] * 16 + digits[1], g: digits[2] * 16 + digits[3], b: digits[4] * 16 + digits[5] }
+    else if n = 8
+        return { a: digits[0] * 16 + digits[1], r: digits[2] * 16 + digits[3], g: digits[4] * 16 + digits[5], b: digits[6] * 16 + digits[7] }
+    end if
+    return invalid
+end function
+
+' Packs r,g,b,a (0..255) into a SceneGraph color integer 0xRRGGBBAA.
+function DKL_PackColor(r as integer, g as integer, b as integer, a as integer) as integer
+    v& = r * 16777216& + g * 65536& + b * 256& + a
+    if v& >= 2147483648& then v& = v& - 4294967296&
+    return CInt(v&)
+end function
+
+' SceneGraph color integer for a DivKit color string; alpha multiplied by `alphaMul`.
+function DKL_RokuColor(v as dynamic, def = "#00000000" as string, alphaMul = 1.0 as dynamic) as integer
+    c = DKL_ParseColor(v)
+    if c = invalid then c = DKL_ParseColor(def)
+    if c = invalid then return 0
+    return DKL_PackColor(c.r, c.g, c.b, DKL_Round(DKL_Clamp(c.a * alphaMul, 0, 255)))
+end function
+
+' Opaque color integer (alpha forced to 255) - pieces of composite shapes share one opacity.
+function DKL_OpaqueColor(c as object) as integer
+    return DKL_PackColor(c.r, c.g, c.b, 255)
+end function
+
+function DKL_ColorAlpha(v as dynamic) as dynamic
+    c = DKL_ParseColor(v)
+    if c = invalid then return 0.0
+    return c.a / 255.0
+end function
+
+' Linear interpolation of two parsed colors (t in 0..1).
+function DKL_LerpColor(c1 as object, c2 as object, t as dynamic) as object
+    return {
+        r: DKL_Round(c1.r + (c2.r - c1.r) * t)
+        g: DKL_Round(c1.g + (c2.g - c1.g) * t)
+        b: DKL_Round(c1.b + (c2.b - c1.b) * t)
+        a: DKL_Round(c1.a + (c2.a - c1.a) * t)
+    }
+end function
+
+' Normalized gradient stops [{ color: parsed, cursor }] from `colors` or `color_map`.
+function DKL_GradientStops(bg as object) as object
+    stops = []
+    cmap = DKL_Get(bg, "color_map")
+    if DKL_IsArray(cmap)
+        for each p in cmap
+            c = DKL_ParseColor(DKL_Get(p, "color"))
+            if c <> invalid then stops.Push({ color: c, cursor: DKL_Clamp(DKL_NumField(p, "position", 0), 0, 1) })
+        end for
+    else
+        colors = DKL_Arr(DKL_Get(bg, "colors"))
+        n = colors.Count()
+        for i = 0 to n - 1
+            c = DKL_ParseColor(colors[i])
+            cursor = 0.0
+            if n > 1 then cursor = i / (n - 1.0)
+            if c <> invalid then stops.Push({ color: c, cursor: cursor })
+        end for
+    end if
+    return stops
+end function
+
+' Color of a gradient at position t (0..1).
+function DKL_GradientColorAt(stops as object, t as dynamic) as object
+    n = stops.Count()
+    if n = 0 then return { r: 0, g: 0, b: 0, a: 0 }
+    if t <= stops[0].cursor then return stops[0].color
+    for i = 1 to n - 1
+        if t <= stops[i].cursor
+            a = stops[i - 1]
+            b = stops[i]
+            span = b.cursor - a.cursor
+            if span <= 0 then return b.color
+            return DKL_LerpColor(a.color, b.color, (t - a.cursor) / span)
+        end if
+    end for
+    return stops[n - 1].color
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Corner radii
+
+' Returns { tl, tr, br, bl } in px clamped to half the box size.
+function DKL_CornerRadii(ctx as object, border as dynamic, w as dynamic, h as dynamic) as object
+    r = { tl: 0.0, tr: 0.0, br: 0.0, bl: 0.0 }
+    if type(border) <> "roAssociativeArray" then return r
+    base = DKL_Get(border, "corner_radius")
+    if DKL_IsNumber(base)
+        px = DKL_ToPx(ctx, base)
+        r.tl = px : r.tr = px : r.br = px : r.bl = px
+    end if
+    cr = DKL_Get(border, "corners_radius")
+    if DKL_IsAA(cr)
+        if DKL_IsNumber(cr["top-left"]) then r.tl = DKL_ToPx(ctx, cr["top-left"])
+        if DKL_IsNumber(cr["top-right"]) then r.tr = DKL_ToPx(ctx, cr["top-right"])
+        if DKL_IsNumber(cr["bottom-right"]) then r.br = DKL_ToPx(ctx, cr["bottom-right"])
+        if DKL_IsNumber(cr["bottom-left"]) then r.bl = DKL_ToPx(ctx, cr["bottom-left"])
+    end if
+    limit = DKL_Min(w, h) / 2.0
+    if limit < 0 then limit = 0
+    r.tl = DKL_Min(r.tl, limit)
+    r.tr = DKL_Min(r.tr, limit)
+    r.br = DKL_Min(r.br, limit)
+    r.bl = DKL_Min(r.bl, limit)
+    return r
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Geometry
+
+function DKL_Rect(x as dynamic, y as dynamic, w as dynamic, h as dynamic) as object
+    return { x: x, y: y, w: w, h: h }
+end function
+
+function DKL_Intersect(a as object, b as object) as dynamic
+    x1 = DKL_Max(a.x, b.x)
+    y1 = DKL_Max(a.y, b.y)
+    x2 = DKL_Min(a.x + a.w, b.x + b.w)
+    y2 = DKL_Min(a.y + a.h, b.y + b.h)
+    if x2 <= x1 or y2 <= y1 then return invalid
+    return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 }
+end function
+
+' Visible percentage (0..100) of `rect` inside `clip`.
+function DKL_VisiblePercent(rect as object, clip as object) as dynamic
+    area = rect.w * rect.h
+    if area <= 0 then return 0
+    i = DKL_Intersect(rect, clip)
+    if i = invalid then return 0
+    return (i.w * i.h) * 100.0 / area
+end function

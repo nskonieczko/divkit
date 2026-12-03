@@ -1,0 +1,162 @@
+namespace tests
+    @suite("Layout: collections")
+    class LayoutCollectionTests extends rooibos.BaseTestSuite
+
+        @describe("grid")
+
+        @it("sizes columns from content and spans columns")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(40), DKLT_Fixed(10)), DKLT_Box(DKLT_Fixed(60), DKLT_Fixed(10)), DKLT_Box(DKLT_Match(), DKLT_Fixed(20), { column_span: 2 })]
+            n = DKL_Layout({ type: "grid", column_count: 2, width: DKLT_Wrap(), items: items }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 100.0)
+            m.assertEqual(n.h, 30.0)
+            m.assertEqual(n.children[1].x, 40.0)
+            m.assertEqual(n.children[2].y, 10.0)
+            m.assertEqual(n.children[2].w, 100.0)
+        end function
+
+        @it("places items around row spans")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(40), DKLT_Fixed(50), { row_span: 2 }), DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10)), DKLT_Box(DKLT_Fixed(50), DKLT_Fixed(10))]
+            n = DKL_Layout({ type: "grid", column_count: 2, width: DKLT_Wrap(), items: items }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[2].x, 40.0)
+            m.assertEqual(n.children[2].y, 10.0)
+            m.assertEqual(n.h, 50.0)
+            m.assertEqual(n.grid.rows, 2)
+        end function
+
+        @it("splits match_parent columns by weight")
+        function _()
+            items = [DKLT_Box(DKLT_Match(1), DKLT_Fixed(10)), DKLT_Box(DKLT_Match(3), DKLT_Fixed(10))]
+            n = DKL_Layout({ type: "grid", column_count: 2, width: DKLT_Fixed(200), items: items }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].w, 50.0)
+            m.assertEqual(n.children[1].x, 50.0)
+            m.assertEqual(n.children[1].w, 150.0)
+        end function
+
+        @describe("gallery")
+
+        @it("computes horizontal item offsets")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(80), DKLT_Fixed(40)), DKLT_Box(DKLT_Fixed(80), DKLT_Fixed(40)), DKLT_Box(DKLT_Fixed(80), DKLT_Fixed(40))]
+            n = DKL_Layout({ type: "gallery", width: DKLT_Fixed(200), item_spacing: 10, items: items, default_item: 2 }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 40.0)
+            m.assertEqual(n.scroll.offsets[1], 90.0)
+            m.assertEqual(n.scroll.offsets[2], 180.0)
+            m.assertEqual(n.scroll.contentLength, 260.0)
+            m.assertEqual(n.scroll.viewport, 200.0)
+            m.assertEqual(n.scroll.defaultItem, 2)
+            m.assertFalse(n.scroll.vertical)
+        end function
+
+        @it("lays out vertical galleries in columns")
+        function _()
+            items = []
+            for i = 0 to 3
+                items.Push(DKLT_Box(DKLT_Match(), DKLT_Fixed(30)))
+            end for
+            n = DKL_Layout({ type: "gallery", orientation: "vertical", column_count: 2, width: DKLT_Fixed(200), height: DKLT_Fixed(50), item_spacing: 10, items: items }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].w, 95.0)
+            m.assertEqual(n.children[1].x, 105.0)
+            m.assertEqual(n.children[2].y, 40.0)
+            m.assertEqual(n.scroll.contentLength, 70.0)
+            m.assertTrue(n.scroll.vertical)
+        end function
+
+        @it("aligns gallery items on the cross axis")
+        function _()
+            items = [DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(40)), DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(20))]
+            n = DKL_Layout({ type: "gallery", cross_content_alignment: "center", items: items }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[1].y, 10.0)
+        end function
+
+        @describe("pager")
+
+        @it("percentage pages are centered")
+        function _()
+            items = [DKLT_Box(DKLT_Match(), DKLT_Fixed(50)), DKLT_Box(DKLT_Match(), DKLT_Fixed(50))]
+            div = { type: "pager", width: DKLT_Fixed(200), layout_mode: { type: "percentage", page_width: { value: 80 } }, item_spacing: { value: 10 }, items: items }
+            n = DKL_Layout(div, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 50.0)
+            m.assertEqual(n.scroll.pageSize, 160.0)
+            m.assertEqual(n.children[1].x, 170.0)
+            m.assertEqual(n.children[1].w, 160.0)
+            m.assertEqual(n.scroll.offsets[0], -20.0)
+            m.assertEqual(n.scroll.offsets[1], 150.0)
+        end function
+
+        @it("fixed mode leaves room for neighbour pages")
+        function _()
+            items = [DKLT_Box(DKLT_Match(), DKLT_Fixed(50))]
+            div = { type: "pager", width: DKLT_Fixed(200), layout_mode: { type: "fixed", neighbour_page_width: { value: 20 } }, items: items }
+            n = DKL_Layout(div, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.children[0].w, 160.0)
+        end function
+
+        @describe("tabs")
+
+        @it("lays out titles and pages")
+        function _()
+            items = [{ title: "One", div: DKLT_Box(DKLT_Match(), DKLT_Fixed(30)) }, { title: "Two", div: DKLT_Box(DKLT_Match(), DKLT_Fixed(60)) }]
+            div = { type: "tabs", width: DKLT_Fixed(300), items: items }
+            n = DKL_Layout(div, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.tabs.titles.Count(), 2)
+            m.assertEqual(n.tabs.titles[0].x, 12.0)
+            m.assertEqual(n.tabs.titles[1].x, 58.0)
+            m.assertEqual(n.tabs.barHeight, 40.0)
+            m.assertEqual(n.children[0].y, 40.0)
+            m.assertEqual(n.children[1].x, 300.0)
+            m.assertEqual(n.h, 70.0)
+        end function
+
+        @it("honours runtime selected tab state")
+        function _()
+            items = [{ title: "One", div: DKLT_Box(DKLT_Match(), DKLT_Fixed(30)) }, { title: "Two", div: DKLT_Box(DKLT_Match(), DKLT_Fixed(60)) }]
+            div = { type: "tabs", width: DKLT_Fixed(300), items: items, __path: "t" }
+            n = DKL_Layout(div, DKLT_Ctx({ state: { t: { selectedTab: 1 } } }), 1000, 800)
+            m.assertEqual(n.tabs.selected, 1)
+            m.assertEqual(n.h, 100.0)
+        end function
+
+        @describe("state and indicator")
+
+        @it("renders the active state")
+        function _()
+            div = { type: "state", width: DKLT_Wrap(), states: [{ state_id: "a", div: DKLT_Box(DKLT_Fixed(10), DKLT_Fixed(10)) }, { state_id: "b", div: DKLT_Box(DKLT_Fixed(20), DKLT_Fixed(20)) }], __active_state_id: "b" }
+            n = DKL_Layout(div, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 20.0)
+            m.assertEqual(n.stateId, "b")
+            div.Delete("__active_state_id")
+            div.default_state_id = "a"
+            n = DKL_Layout(div, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.w, 10.0)
+        end function
+
+        @it("indicator counts pages of the bound pager")
+        function _()
+            pager = { type: "pager", id: "p", items: [DKLT_Box(DKLT_Match(), DKLT_Fixed(5)), DKLT_Box(DKLT_Match(), DKLT_Fixed(5)), DKLT_Box(DKLT_Match(), DKLT_Fixed(5))] }
+            ind = { type: "indicator", pager_id: "p", width: DKLT_Wrap() }
+            n = DKL_Layout(DKLT_Container([pager, ind]), DKLT_Ctx(), 1000, 800)
+            c = n.children[1]
+            m.assertEqual(c.indicator.count, 3)
+            m.assertEqual(c.w, 43.0)
+            m.assertEqual(c.h, 13.0)
+        end function
+
+        @describe("inputs")
+
+        @it("input height follows max_visible_lines")
+        function _()
+            n = DKL_Layout({ type: "input", text_variable: "v", max_visible_lines: 3, font_size: 10 }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 60.0)
+            n = DKL_Layout({ type: "input", text_variable: "v", keyboard_type: "number", max_visible_lines: 3 }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 20.0)
+        end function
+
+        @it("video falls back to 16:9")
+        function _()
+            n = DKL_Layout({ type: "video", width: DKLT_Fixed(160), video_sources: [] }, DKLT_Ctx(), 1000, 800)
+            m.assertEqual(n.h, 90.0)
+        end function
+    end class
+end namespace

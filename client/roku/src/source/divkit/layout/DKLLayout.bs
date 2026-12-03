@@ -1,0 +1,1738 @@
+' DivKit measure / arrange engine.
+'
+' DKL_Layout(div, ctx, width, height) returns a layout tree of nodes:
+'   {
+'     div, type, path,           ' source div, its type and stable path
+'     x, y, w, h,                ' border box relative to the parent's border box (scroll content coords)
+'     margins, paddings,         ' resolved insets in px
+'     children: [node],          ' laid out child divs (gone children are omitted)
+'     separators: [{ x, y, w, h, drawable }], ' container separators (content coords)
+'     invisible: bool, baseline: px from top or invalid,
+'     text / scroll / tabs / grid / indicator ... type specific metrics
+'   }
+' All sizes are px. A negative available size means "unbounded".
+' Force sizes: >= 0 exact size decided by the parent, -1 none, -2 treat match_parent as wrap_content.
+
+function DKL_Layout(div as object, ctx as object, width as dynamic, height as dynamic, rootPath = "" as string) as object
+    ctx.pagerCounts = {}
+    ctx.pagerCounts.SetModeCaseSensitive()
+    DKL_CollectPagers(div, ctx)
+    path = rootPath
+    if path = "" then path = DKL_StrField(div, "__path", "0")
+    node = DKL_MeasureOuter(div, ctx, path, width, height, -1, -1)
+    node.x = node.margins.left
+    node.y = node.margins.top
+    return node
+end function
+
+function DKL_Type(div as dynamic) as string
+    t = DKL_Get(div, "__type")
+    if DKL_IsString(t) then return t
+    return DKL_StrField(div, "type", "")
+end function
+
+function DKL_ChildPath(parentPath as string, child as dynamic, index as integer) as string
+    p = DKL_Get(child, "__path")
+    if DKL_IsString(p) and p <> "" then return p
+    return parentPath + "/" + index.ToStr()
+end function
+
+function DKL_IsGone(div as dynamic) as boolean
+    return DKL_Get(div, "visibility") = "gone"
+end function
+
+' The active div of a div-state: runtime provided `__active_div`, else default / first state.
+function DKL_StateActive(div as object) as object
+    active = DKL_Get(div, "__active_div")
+    stateId = DKL_Get(div, "__active_state_id")
+    states = DKL_Arr(DKL_Get(div, "states"))
+    if active = invalid
+        wanted = stateId
+        if wanted = invalid then wanted = DKL_Get(div, "default_state_id")
+        chosen = invalid
+        for each s in states
+            if wanted <> invalid and DKL_Str(DKL_Get(s, "state_id")) = DKL_Str(wanted)
+                chosen = s
+                exit for
+            end if
+        end for
+        if chosen = invalid and states.Count() > 0 then chosen = states[0]
+        if chosen <> invalid
+            active = DKL_Get(chosen, "div")
+            stateId = DKL_Get(chosen, "state_id")
+        end if
+    end if
+    return { div: active, stateId: DKL_Str(stateId) }
+end function
+
+' Child divs of any div type (used by tree walkers).
+function DKL_ChildDivs(div as dynamic) as object
+    t = DKL_Type(div)
+    if t = "tabs"
+        res = []
+        for each it in DKL_Arr(DKL_Get(div, "items"))
+            d = DKL_Get(it, "div")
+            if d <> invalid then res.Push(d)
+        end for
+        return res
+    else if t = "state"
+        a = DKL_StateActive(div)
+        if a.div <> invalid then return [a.div]
+        return []
+    end if
+    return DKL_Arr(DKL_Get(div, "items"))
+end function
+
+sub DKL_CollectPagers(div as dynamic, ctx as object)
+    if type(div) <> "roAssociativeArray" then return
+    if DKL_Type(div) = "pager"
+        id = DKL_Get(div, "id")
+        if DKL_IsString(id) then ctx.pagerCounts[id] = DKL_Arr(DKL_Get(div, "items")).Count()
+    end if
+    for each c in DKL_ChildDivs(div)
+        DKL_CollectPagers(c, ctx)
+    end for
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Size specs
+
+' { kind: "fixed" | "match" | "wrap", value, weight, min, max, constrained }
+function DKL_SizeSpec(ctx as object, size as dynamic, defKind as string) as object
+    spec = { kind: defKind, value: 0.0, weight: 0.0, min: 0.0, max: -1.0, constrained: false }
+    if type(size) <> "roAssociativeArray" then return spec
+    t = DKL_StrField(size, "type", defKind)
+    if t = "fixed"
+        spec.kind = "fixed"
+        spec.value = DKL_ToPx(ctx, DKL_Get(size, "value", 0), DKL_StrField(size, "unit", "dp"))
+    else if t = "match_parent"
+        spec.kind = "match"
+        spec.weight = DKL_NumField(size, "weight", 0)
+    else if t = "wrap_content"
+        spec.kind = "wrap"
+        spec.constrained = DKL_BoolField(size, "constrained", false)
+    end if
+    mn = DKL_Get(size, "min_size")
+    if DKL_IsAA(mn) then spec.min = DKL_FixedPx(ctx, mn)
+    mx = DKL_Get(size, "max_size")
+    if DKL_IsAA(mx) then spec.max = DKL_FixedPx(ctx, mx)
+    return spec
+end function
+
+function DKL_WidthSpec(ctx as object, div as dynamic) as object
+    return DKL_SizeSpec(ctx, DKL_Get(div, "width"), "match")
+end function
+
+function DKL_HeightSpec(ctx as object, div as dynamic) as object
+    return DKL_SizeSpec(ctx, DKL_Get(div, "height"), "wrap")
+end function
+
+function DKL_ClampSpec(v as dynamic, spec as object) as dynamic
+    if spec.max >= 0 and v > spec.max then v = spec.max
+    if v < spec.min then v = spec.min
+    if v < 0 then v = 0
+    return v
+end function
+
+' Exact size of an axis or -1 when the size depends on content.
+function DKL_AxisExact(spec as object, avail as dynamic, force as dynamic) as dynamic
+    if force >= 0 then return force
+    if spec.kind = "fixed" then return spec.value
+    if spec.kind = "match" and avail >= 0 and force <> -2 then return DKL_ClampSpec(avail, spec)
+    return -1
+end function
+
+function DKL_AxisLimit(spec as object, avail as dynamic) as dynamic
+    limit = avail
+    if spec.max >= 0 and (limit < 0 or spec.max < limit) then limit = spec.max
+    return limit
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Measure
+
+' Measures a child given the space for its outer (margin) box.
+function DKL_MeasureOuter(div as object, ctx as object, path as string, availOuterW as dynamic, availOuterH as dynamic, forceW as dynamic, forceH as dynamic) as object
+    margins = DKL_Insets(ctx, DKL_Get(div, "margins"))
+    aw = -1
+    if availOuterW >= 0 then aw = DKL_Max(0, availOuterW - margins.left - margins.right)
+    ah = -1
+    if availOuterH >= 0 then ah = DKL_Max(0, availOuterH - margins.top - margins.bottom)
+    node = DKL_MeasureDiv(div, ctx, path, aw, ah, forceW, forceH)
+    node.margins = margins
+    return node
+end function
+
+function DKL_OuterW(node as object) as dynamic
+    return node.w + node.margins.left + node.margins.right
+end function
+
+function DKL_OuterH(node as object) as dynamic
+    return node.h + node.margins.top + node.margins.bottom
+end function
+
+' Measures and arranges a div's border box.
+function DKL_MeasureDiv(div as object, ctx as object, path as string, availW as dynamic, availH as dynamic, forceW as dynamic, forceH as dynamic) as object
+    t = DKL_Type(div)
+    pad = DKL_Insets(ctx, DKL_Get(div, "paddings"))
+    node = {
+        div: div
+        type: t
+        path: path
+        x: 0.0
+        y: 0.0
+        w: 0.0
+        h: 0.0
+        margins: DKL_ZeroInsets()
+        paddings: pad
+        children: []
+        separators: []
+        invisible: DKL_Get(div, "visibility") = "invisible"
+        baseline: invalid
+    }
+    ws = DKL_WidthSpec(ctx, div)
+    hs = DKL_HeightSpec(ctx, div)
+    exactW = DKL_AxisExact(ws, availW, forceW)
+    exactH = DKL_AxisExact(hs, availH, forceH)
+    aspect = DKL_NumField(DKL_Get(div, "aspect"), "ratio", 0)
+    if aspect <= 0 and t = "video"
+        aspect = 0
+    end if
+    if aspect > 0
+        if exactW >= 0 and forceH < 0
+            exactH = exactW / aspect
+        else if exactW < 0 and exactH >= 0
+            exactW = exactH * aspect
+        end if
+    end if
+    limitW = DKL_AxisLimit(ws, availW)
+    limitH = DKL_AxisLimit(hs, availH)
+    padW = pad.left + pad.right
+    padH = pad.top + pad.bottom
+
+    cw = -1
+    if exactW >= 0 then cw = DKL_Max(0, exactW - padW)
+    ch = -1
+    if exactH >= 0 then ch = DKL_Max(0, exactH - padH)
+    lw = -1
+    if limitW >= 0 then lw = DKL_Max(0, limitW - padW)
+    lh = -1
+    if limitH >= 0 then lh = DKL_Max(0, limitH - padH)
+
+    content = DKL_LayoutContent(node, ctx, cw, ch, lw, lh)
+
+    w = exactW
+    if w < 0
+        w = DKL_ClampSpec(content.w + padW, ws)
+        if ws.constrained and availW >= 0 and w > availW then w = availW
+    end if
+    h = exactH
+    if aspect > 0 and exactH < 0 and forceH < 0
+        h = w / aspect
+    end if
+    if h < 0
+        h = DKL_ClampSpec(content.h + padH, hs)
+        if hs.constrained and availH >= 0 and h > availH then h = availH
+    end if
+
+    ' Second pass when the final box differs from the content-driven size (min/max/aspect clamps).
+    relayout = false
+    if exactW < 0 and Abs(w - (content.w + padW)) > 0.01 then relayout = true
+    if exactH < 0 and Abs(h - (content.h + padH)) > 0.01 then relayout = true
+    if relayout and DKL_IsContainerType(t)
+        node.children = []
+        node.separators = []
+        content = DKL_LayoutContent(node, ctx, DKL_Max(0, w - padW), DKL_Max(0, h - padH), DKL_Max(0, w - padW), DKL_Max(0, h - padH))
+    end if
+
+    node.w = w
+    node.h = h
+    node.contentW = DKL_Max(0, w - padW)
+    node.contentH = DKL_Max(0, h - padH)
+    for each c in node.children
+        c.x = c.x + pad.left
+        c.y = c.y + pad.top
+    end for
+    for each s in node.separators
+        s.x = s.x + pad.left
+        s.y = s.y + pad.top
+    end for
+    if node.baseline <> invalid then node.baseline = node.baseline + pad.top
+    return node
+end function
+
+function DKL_IsContainerType(t as string) as boolean
+    return t = "container" or t = "grid" or t = "gallery" or t = "pager" or t = "tabs" or t = "state" or t = "custom"
+end function
+
+' Lays out the content box; returns its size { w, h } and fills node.children (content coords).
+function DKL_LayoutContent(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    t = node.type
+    if t = "container"
+        return DKL_LayoutContainer(node, ctx, cw, ch, lw, lh)
+    else if t = "text"
+        return DKL_LayoutText(node, ctx, cw, ch, lw, lh)
+    else if t = "image" or t = "gif"
+        return DKL_LayoutImage(node, ctx, cw, ch, lw, lh)
+    else if t = "separator"
+        return DKL_LayoutSeparator(node, ctx, cw, ch, lw, lh)
+    else if t = "grid"
+        return DKL_LayoutGrid(node, ctx, cw, ch, lw, lh)
+    else if t = "gallery"
+        return DKL_LayoutGallery(node, ctx, cw, ch, lw, lh)
+    else if t = "pager"
+        return DKL_LayoutPager(node, ctx, cw, ch, lw, lh)
+    else if t = "tabs"
+        return DKL_LayoutTabs(node, ctx, cw, ch, lw, lh)
+    else if t = "state"
+        return DKL_LayoutState(node, ctx, cw, ch, lw, lh)
+    else if t = "custom"
+        return DKL_LayoutOverlap(node, ctx, DKL_VisibleItems(node.div, node.path), cw, ch, lw, lh)
+    else if t = "indicator"
+        return DKL_LayoutIndicator(node, ctx, cw, ch, lw, lh)
+    else if t = "slider"
+        return DKL_LayoutSlider(node, ctx, cw, ch, lw, lh)
+    else if t = "switch"
+        return { w: ctx.defaultSwitchSize.w * ctx.scale, h: ctx.defaultSwitchSize.h * ctx.scale }
+    else if t = "input" or t = "select"
+        return DKL_LayoutInput(node, ctx, cw, ch, lw, lh)
+    else if t = "video"
+        return DKL_LayoutVideo(node, ctx, cw, ch, lw, lh)
+    end if
+    return { w: 0.0, h: 0.0 }
+end function
+
+' Visible (not gone) child items with their paths: [{ div, path, index }].
+function DKL_VisibleItems(div as object, path as string) as object
+    res = []
+    items = DKL_Arr(DKL_Get(div, "items"))
+    for i = 0 to items.Count() - 1
+        child = items[i]
+        if type(child) = "roAssociativeArray" and not DKL_IsGone(child)
+            res.Push({ div: child, path: DKL_ChildPath(path, child, i), index: i })
+        end if
+    end for
+    return res
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Alignment helpers
+
+' Offset of an item of size `size` inside `space` for an alignment value.
+' Physical horizontal values (left/right) are mapped through RTL when `horizontal` is true.
+function DKL_AlignOffset(ctx as object, align as dynamic, space as dynamic, size as dynamic, horizontal as boolean) as dynamic
+    free = space - size
+    if align = "center" then return free / 2.0
+    if horizontal
+        if align = "left" then return 0
+        if align = "right" then return free
+        if align = "end"
+            if ctx.rtl then return 0
+            return free
+        end if
+        if ctx.rtl then return free
+        return 0
+    end if
+    if align = "bottom" then return free
+    return 0
+end function
+
+' Converts a horizontal alignment to logical start/center/end for main-axis RTL handling.
+function DKL_LogicalH(ctx as object, align as dynamic) as string
+    if align = "left"
+        if ctx.rtl then return "end"
+        return "start"
+    else if align = "right"
+        if ctx.rtl then return "start"
+        return "end"
+    else if align = "top"
+        return "start"
+    else if align = "bottom"
+        return "end"
+    else if align = invalid or align = "baseline"
+        return "start"
+    end if
+    return align
+end function
+
+' Main axis distribution: returns { start, gap } (gap added between items in addition to spacing).
+function DKL_Distribute(align as string, free as dynamic, count as integer) as object
+    if free < 0 then free = 0
+    if align = "center" then return { start: free / 2.0, gap: 0 }
+    if align = "end" then return { start: free, gap: 0 }
+    if align = "space-between"
+        if count > 1 then return { start: 0, gap: free / (count - 1) }
+        return { start: 0, gap: 0 }
+    else if align = "space-around"
+        if count > 0 then return { start: free / count / 2.0, gap: free / count }
+    else if align = "space-evenly"
+        return { start: free / (count + 1), gap: free / (count + 1) }
+    end if
+    return { start: 0, gap: 0 }
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Separators
+
+' Drawable metrics { w, h, shape, radius, color, stroke, drawable }.
+function DKL_DrawableSize(ctx as object, drawable as dynamic) as object
+    res = { w: 0.0, h: 0.0, shape: "rounded_rectangle", radius: 0.0, color: invalid, stroke: invalid, drawable: drawable }
+    if type(drawable) <> "roAssociativeArray" then return res
+    shape = DKL_Get(drawable, "shape", drawable)
+    res.color = DKL_Get(drawable, "color", DKL_Get(shape, "background_color"))
+    res.stroke = DKL_Get(shape, "stroke", DKL_Get(drawable, "stroke"))
+    st = DKL_StrField(shape, "type", "rounded_rectangle")
+    if st = "circle"
+        r = DKL_FixedPx(ctx, DKL_Get(shape, "radius"), 10)
+        res.shape = "circle"
+        res.w = r * 2
+        res.h = r * 2
+        res.radius = r
+    else
+        res.w = DKL_FixedPx(ctx, DKL_Get(shape, "item_width"), 10)
+        res.h = DKL_FixedPx(ctx, DKL_Get(shape, "item_height"), 10)
+        res.radius = DKL_FixedPx(ctx, DKL_Get(shape, "corner_radius"), 5)
+    end if
+    return res
+end function
+
+' { enabled, start, between, end, main (slot size along main axis), margins, drawable }
+function DKL_SeparatorInfo(ctx as object, sep as dynamic, vertical as boolean) as object
+    info = { enabled: false, start: false, between: false, finish: false, main: 0.0, margins: DKL_ZeroInsets(), size: invalid }
+    if type(sep) <> "roAssociativeArray" then return info
+    info.enabled = true
+    info.start = DKL_BoolField(sep, "show_at_start", false)
+    info.between = DKL_BoolField(sep, "show_between", true)
+    info.finish = DKL_BoolField(sep, "show_at_end", false)
+    info.margins = DKL_Insets(ctx, DKL_Get(sep, "margins"))
+    info.size = DKL_DrawableSize(ctx, DKL_Get(sep, "style"))
+    if vertical
+        info.main = info.size.h + info.margins.top + info.margins.bottom
+    else
+        info.main = info.size.w + info.margins.left + info.margins.right
+    end if
+    return info
+end function
+
+' Adds a separator drawable centered in a slot (slot given in content coords).
+sub DKL_AddSeparator(node as object, info as object, vertical as boolean, mainPos as dynamic, crossPos as dynamic, crossSize as dynamic)
+    mg = info.margins
+    sz = info.size
+    if vertical
+        crossSpace = crossSize - mg.left - mg.right
+        x = crossPos + mg.left + (crossSpace - sz.w) / 2.0
+        node.separators.Push({ x: x, y: mainPos + mg.top, w: sz.w, h: sz.h, drawable: sz })
+    else
+        crossSpace = crossSize - mg.top - mg.bottom
+        y = crossPos + mg.top + (crossSpace - sz.h) / 2.0
+        node.separators.Push({ x: mainPos + mg.left, y: y, w: sz.w, h: sz.h, drawable: sz })
+    end if
+end sub
+
+' ---------------------------------------------------------------------------------------------
+' Container
+
+function DKL_LayoutContainer(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    items = DKL_VisibleItems(node.div, node.path)
+    orientation = DKL_StrField(node.div, "orientation", "vertical")
+    if orientation = "overlap"
+        return DKL_LayoutOverlap(node, ctx, items, cw, ch, lw, lh)
+    end if
+    if DKL_StrField(node.div, "layout_mode", "no_wrap") = "wrap"
+        return DKL_LayoutWrap(node, ctx, items, cw, ch, lw, lh, orientation = "vertical")
+    end if
+    return DKL_LayoutLinear(node, ctx, items, cw, ch, lw, lh, orientation = "vertical")
+end function
+
+' Measures a child with main/cross semantics. Returns the child layout node.
+function DKL_MeasureAxis(item as object, ctx as object, vertical as boolean, availMain as dynamic, availCross as dynamic, forceMain as dynamic, forceCross as dynamic) as object
+    if vertical
+        return DKL_MeasureOuter(item.div, ctx, item.path, availCross, availMain, forceCross, forceMain)
+    end if
+    return DKL_MeasureOuter(item.div, ctx, item.path, availMain, availCross, forceMain, forceCross)
+end function
+
+function DKL_OuterMain(n as object, vertical as boolean) as dynamic
+    if vertical then return DKL_OuterH(n)
+    return DKL_OuterW(n)
+end function
+
+function DKL_OuterCross(n as object, vertical as boolean) as dynamic
+    if vertical then return DKL_OuterW(n)
+    return DKL_OuterH(n)
+end function
+
+function DKL_MarginsMain(n as object, vertical as boolean) as dynamic
+    if vertical then return n.margins.top + n.margins.bottom
+    return n.margins.left + n.margins.right
+end function
+
+function DKL_MarginsCross(n as object, vertical as boolean) as dynamic
+    if vertical then return n.margins.left + n.margins.right
+    return n.margins.top + n.margins.bottom
+end function
+
+function DKL_MainSpec(ctx as object, div as object, vertical as boolean) as object
+    if vertical then return DKL_HeightSpec(ctx, div)
+    return DKL_WidthSpec(ctx, div)
+end function
+
+function DKL_CrossSpec(ctx as object, div as object, vertical as boolean) as object
+    if vertical then return DKL_WidthSpec(ctx, div)
+    return DKL_HeightSpec(ctx, div)
+end function
+
+function DKL_LayoutLinear(node as object, ctx as object, items as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic, vertical as boolean) as object
+    div = node.div
+    if vertical
+        mainSize = ch : crossSize = cw : mainLimit = lh : crossLimit = lw
+    else
+        mainSize = cw : crossSize = ch : mainLimit = lw : crossLimit = lh
+    end if
+    spacing = DKL_ToPx(ctx, DKL_Get(div, "item_spacing", 0))
+    sep = DKL_SeparatorInfo(ctx, DKL_Get(div, "separator"), vertical)
+    n = items.Count()
+    crossAvail = crossSize
+    if crossAvail < 0 then crossAvail = crossLimit
+    crossForce = -1
+    if crossSize < 0 then crossForce = -2
+    mainAvail = mainSize
+    if mainAvail < 0 then mainAvail = mainLimit
+
+    ' Fixed overhead along the main axis.
+    overhead = 0.0
+    if n > 1 then overhead = spacing * (n - 1)
+    if sep.enabled
+        if sep.start and n > 0 then overhead = overhead + sep.main
+        if sep.finish and n > 0 then overhead = overhead + sep.main
+        if sep.between and n > 1 then overhead = overhead + sep.main * (n - 1)
+    end if
+
+    nodes = []
+    weights = []
+    totalWeight = 0.0
+    used = overhead
+    for i = 0 to n - 1
+        it = items[i]
+        mspec = DKL_MainSpec(ctx, it.div, vertical)
+        cspec = DKL_CrossSpec(ctx, it.div, vertical)
+        cf = -1
+        if cspec.kind = "match" then cf = crossForce
+        if mspec.kind = "match" and mainSize >= 0
+            wgt = mspec.weight
+            if wgt <= 0 then wgt = 1.0
+            weights.Push(wgt)
+            totalWeight = totalWeight + wgt
+            nodes.Push(invalid)
+        else
+            weights.Push(0)
+            mf = -1
+            if mspec.kind = "match" then mf = -2
+            c = DKL_MeasureAxis(it, ctx, vertical, mainAvail, crossAvail, mf, cf)
+            used = used + DKL_OuterMain(c, vertical)
+            nodes.Push(c)
+        end if
+    end for
+
+    if totalWeight > 0
+        remaining = DKL_Max(0, mainSize - used)
+        for i = 0 to n - 1
+            if nodes[i] = invalid
+                it = items[i]
+                margins = DKL_Insets(ctx, DKL_Get(it.div, "margins"))
+                if vertical
+                    mm = margins.top + margins.bottom
+                else
+                    mm = margins.left + margins.right
+                end if
+                mspec = DKL_MainSpec(ctx, it.div, vertical)
+                share = DKL_ClampSpec(remaining * weights[i] / totalWeight - mm, mspec)
+                cspec = DKL_CrossSpec(ctx, it.div, vertical)
+                cf = -1
+                if cspec.kind = "match" then cf = crossForce
+                nodes[i] = DKL_MeasureAxis(it, ctx, vertical, share + mm, crossAvail, share, cf)
+            end if
+        end for
+    end if
+
+    ' Cross size of the content box.
+    cross = crossSize
+    if cross < 0
+        cross = 0.0
+        anyFixed = false
+        for i = 0 to n - 1
+            if DKL_CrossSpec(ctx, items[i].div, vertical).kind <> "match"
+                anyFixed = true
+                v = DKL_OuterCross(nodes[i], vertical)
+                if v > cross then cross = v
+            end if
+        end for
+        if not anyFixed
+            for i = 0 to n - 1
+                v = DKL_OuterCross(nodes[i], vertical)
+                if v > cross then cross = v
+            end for
+        end if
+        if crossLimit >= 0 and cross > crossLimit and not anyFixed then cross = crossLimit
+        ' match_parent children take the container's cross size
+        for i = 0 to n - 1
+            it = items[i]
+            if DKL_CrossSpec(ctx, it.div, vertical).kind = "match"
+                old = nodes[i]
+                fc = DKL_Max(0, cross - DKL_MarginsCross(old, vertical))
+                fm = -1
+                if weights[i] > 0
+                    if vertical
+                        fm = old.h
+                    else
+                        fm = old.w
+                    end if
+                else if DKL_MainSpec(ctx, it.div, vertical).kind = "match"
+                    fm = -2
+                end if
+                nodes[i] = DKL_MeasureAxis(it, ctx, vertical, mainAvail, cross, fm, fc)
+            end if
+        end for
+    end if
+
+    total = overhead
+    for each c in nodes
+        total = total + DKL_OuterMain(c, vertical)
+    end for
+    mainFinal = mainSize
+    if mainFinal < 0 then mainFinal = total
+
+    if vertical
+        mainAlign = DKL_LogicalH(ctx, DKL_StrField(div, "content_alignment_vertical", "top"))
+        crossDefault = DKL_StrField(div, "content_alignment_horizontal", "start")
+    else
+        mainAlign = DKL_LogicalH(ctx, DKL_StrField(div, "content_alignment_horizontal", "start"))
+        crossDefault = DKL_StrField(div, "content_alignment_vertical", "top")
+    end if
+    dist = DKL_Distribute(mainAlign, mainFinal - total, n)
+
+    ' Baseline alignment (horizontal containers only).
+    maxBaseline = 0.0
+    if not vertical
+        for i = 0 to n - 1
+            c = nodes[i]
+            al = DKL_StrField(items[i].div, "alignment_vertical", crossDefault)
+            if al = "baseline" and c.baseline <> invalid
+                b = c.baseline + c.margins.top
+                if b > maxBaseline then maxBaseline = b
+            end if
+        end for
+    end if
+
+    cursor = dist.start
+    if sep.enabled and sep.start and n > 0
+        DKL_AddSeparator(node, sep, vertical, cursor, 0, cross)
+        cursor = cursor + sep.main
+    end if
+    for i = 0 to n - 1
+        c = nodes[i]
+        if vertical
+            al = DKL_StrField(items[i].div, "alignment_horizontal", crossDefault)
+            c.y = cursor + c.margins.top
+            c.x = DKL_AlignOffset(ctx, DKL_CrossAlign(al), cross, DKL_OuterW(c), true) + c.margins.left
+            cursor = cursor + DKL_OuterH(c)
+        else
+            al = DKL_StrField(items[i].div, "alignment_vertical", crossDefault)
+            c.x = cursor + c.margins.left
+            if al = "baseline" and c.baseline <> invalid
+                c.y = maxBaseline - c.baseline
+            else
+                c.y = DKL_AlignOffset(ctx, DKL_CrossAlign(al), cross, DKL_OuterH(c), false) + c.margins.top
+            end if
+            cursor = cursor + DKL_OuterW(c)
+        end if
+        if i < n - 1
+            cursor = cursor + spacing / 2.0
+            if sep.enabled and sep.between
+                DKL_AddSeparator(node, sep, vertical, cursor + dist.gap / 2.0, 0, cross)
+                cursor = cursor + sep.main
+            end if
+            cursor = cursor + spacing / 2.0 + dist.gap
+        end if
+        node.children.Push(c)
+    end for
+    if sep.enabled and sep.finish and n > 0
+        DKL_AddSeparator(node, sep, vertical, cursor, 0, cross)
+    end if
+
+    if vertical
+        if n > 0 and nodes[0].baseline <> invalid then node.baseline = nodes[0].y + nodes[0].baseline
+        return { w: cross, h: mainFinal }
+    end if
+    if maxBaseline > 0 then node.baseline = maxBaseline
+    if not vertical and ctx.rtl then DKL_MirrorChildren(node, mainFinal)
+    return { w: mainFinal, h: cross }
+end function
+
+' Cross-axis alignment values ignore space-* distributions.
+function DKL_CrossAlign(al as dynamic) as dynamic
+    if al = "space-between" or al = "space-around" or al = "space-evenly" then return "start"
+    return al
+end function
+
+sub DKL_MirrorChildren(node as object, width as dynamic)
+    for each c in node.children
+        c.x = width - c.x - c.w
+    end for
+    for each s in node.separators
+        s.x = width - s.x - s.w
+    end for
+end sub
+
+' Horizontal alignment value converted to a physical left offset (no RTL mirroring afterwards).
+function DKL_PhysicalOffsetH(ctx as object, al as dynamic, space as dynamic, size as dynamic) as dynamic
+    return DKL_AlignOffset(ctx, DKL_CrossAlign(al), space, size, true)
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Overlap
+
+function DKL_LayoutOverlap(node as object, ctx as object, items as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    n = items.Count()
+    aw = cw
+    if aw < 0 then aw = lw
+    ah = ch
+    if ah < 0 then ah = lh
+    fw = -1
+    if cw < 0 then fw = -2
+    fh = -1
+    if ch < 0 then fh = -2
+    nodes = []
+    for i = 0 to n - 1
+        it = items[i]
+        wf = -1
+        hf = -1
+        if DKL_WidthSpec(ctx, it.div).kind = "match" then wf = fw
+        if DKL_HeightSpec(ctx, it.div).kind = "match" then hf = fh
+        nodes.Push(DKL_MeasureOuter(it.div, ctx, it.path, aw, ah, wf, hf))
+    end for
+    w = cw
+    h = ch
+    if w < 0 then w = DKL_OverlapExtent(ctx, items, nodes, true)
+    if h < 0 then h = DKL_OverlapExtent(ctx, items, nodes, false)
+    if cw < 0 or ch < 0
+        for i = 0 to n - 1
+            it = items[i]
+            mw = DKL_WidthSpec(ctx, it.div).kind = "match"
+            mh = DKL_HeightSpec(ctx, it.div).kind = "match"
+            if (mw and cw < 0) or (mh and ch < 0)
+                wf = -1
+                hf = -1
+                if mw then wf = DKL_Max(0, w - nodes[i].margins.left - nodes[i].margins.right)
+                if mh then hf = DKL_Max(0, h - nodes[i].margins.top - nodes[i].margins.bottom)
+                nodes[i] = DKL_MeasureOuter(it.div, ctx, it.path, w, h, wf, hf)
+            end if
+        end for
+    end if
+    ha = DKL_StrField(div, "content_alignment_horizontal", "start")
+    va = DKL_StrField(div, "content_alignment_vertical", "top")
+    for i = 0 to n - 1
+        c = nodes[i]
+        al = DKL_StrField(items[i].div, "alignment_horizontal", ha)
+        c.x = DKL_PhysicalOffsetH(ctx, al, w, DKL_OuterW(c)) + c.margins.left
+        av = DKL_StrField(items[i].div, "alignment_vertical", va)
+        c.y = DKL_AlignOffset(ctx, DKL_CrossAlign(av), h, DKL_OuterH(c), false) + c.margins.top
+        node.children.Push(c)
+        if node.baseline = invalid and c.baseline <> invalid then node.baseline = c.y + c.baseline
+    end for
+    return { w: w, h: h }
+end function
+
+function DKL_OverlapExtent(ctx as object, items as object, nodes as object, horizontal as boolean) as dynamic
+    ext = 0.0
+    anyFixed = false
+    for i = 0 to nodes.Count() - 1
+        if horizontal
+            isMatch = DKL_WidthSpec(ctx, items[i].div).kind = "match"
+            v = DKL_OuterW(nodes[i])
+        else
+            isMatch = DKL_HeightSpec(ctx, items[i].div).kind = "match"
+            v = DKL_OuterH(nodes[i])
+        end if
+        if not isMatch
+            anyFixed = true
+            if v > ext then ext = v
+        end if
+    end for
+    if not anyFixed
+        for i = 0 to nodes.Count() - 1
+            if horizontal
+                v = DKL_OuterW(nodes[i])
+            else
+                v = DKL_OuterH(nodes[i])
+            end if
+            if v > ext then ext = v
+        end for
+    end if
+    return ext
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Wrap (flow) container
+
+function DKL_LayoutWrap(node as object, ctx as object, items as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic, vertical as boolean) as object
+    div = node.div
+    if vertical
+        mainSize = ch : crossSize = cw : mainLimit = lh : crossLimit = lw
+    else
+        mainSize = cw : crossSize = ch : mainLimit = lw : crossLimit = lh
+    end if
+    lineMax = mainSize
+    if lineMax < 0 then lineMax = mainLimit
+    spacing = DKL_ToPx(ctx, DKL_Get(div, "item_spacing", 0))
+    lineSpacing = DKL_ToPx(ctx, DKL_Get(div, "line_spacing", 0))
+    sep = DKL_SeparatorInfo(ctx, DKL_Get(div, "separator"), vertical)
+    lineSep = DKL_SeparatorInfo(ctx, DKL_Get(div, "line_separator"), not vertical)
+    crossAvail = crossSize
+    if crossAvail < 0 then crossAvail = crossLimit
+    sepGap = 0.0
+    if sep.enabled and sep.between then sepGap = sep.main
+
+    lines = []
+    cur = { items: [], main: 0.0, cross: 0.0, baseline: 0.0 }
+    for each it in items
+        mspec = DKL_MainSpec(ctx, it.div, vertical)
+        cspec = DKL_CrossSpec(ctx, it.div, vertical)
+        mf = -1
+        cf = -1
+        if mspec.kind = "match"
+            if lineMax >= 0
+                margins = DKL_Insets(ctx, DKL_Get(it.div, "margins"))
+                if vertical
+                    mf = DKL_Max(0, lineMax - margins.top - margins.bottom)
+                else
+                    mf = DKL_Max(0, lineMax - margins.left - margins.right)
+                end if
+            else
+                mf = -2
+            end if
+        end if
+        if cspec.kind = "match" then cf = -2
+        c = DKL_MeasureAxis(it, ctx, vertical, lineMax, crossAvail, mf, cf)
+        om = DKL_OuterMain(c, vertical)
+        if cur.items.Count() > 0 and lineMax >= 0 and cur.main + spacing + sepGap + om > lineMax + 0.01
+            lines.Push(cur)
+            cur = { items: [], main: 0.0, cross: 0.0, baseline: 0.0 }
+        end if
+        if cur.items.Count() > 0 then cur.main = cur.main + spacing + sepGap
+        cur.main = cur.main + om
+        oc = DKL_OuterCross(c, vertical)
+        if oc > cur.cross then cur.cross = oc
+        if not vertical and c.baseline <> invalid and c.baseline + c.margins.top > cur.baseline then cur.baseline = c.baseline + c.margins.top
+        cur.items.Push({ node: c, div: it.div })
+    end for
+    if cur.items.Count() > 0 then lines.Push(cur)
+
+    lineGap = lineSpacing
+    if lineSep.enabled and lineSep.between then lineGap = lineGap + lineSep.main
+    totalCross = 0.0
+    maxMain = 0.0
+    for i = 0 to lines.Count() - 1
+        totalCross = totalCross + lines[i].cross
+        if i > 0 then totalCross = totalCross + lineGap
+        if lines[i].main > maxMain then maxMain = lines[i].main
+    end for
+    mainFinal = mainSize
+    if mainFinal < 0 then mainFinal = maxMain
+    crossFinal = crossSize
+    if crossFinal < 0 then crossFinal = totalCross
+
+    if vertical
+        mainAlign = DKL_LogicalH(ctx, DKL_StrField(div, "content_alignment_vertical", "top"))
+        crossAlignRaw = DKL_StrField(div, "content_alignment_horizontal", "start")
+        crossAlign = DKL_LogicalH(ctx, crossAlignRaw)
+    else
+        mainAlign = DKL_LogicalH(ctx, DKL_StrField(div, "content_alignment_horizontal", "start"))
+        crossAlignRaw = DKL_StrField(div, "content_alignment_vertical", "top")
+        crossAlign = DKL_LogicalH(ctx, crossAlignRaw)
+    end if
+    ' Physical horizontal alignment of lines in vertical wrap containers.
+    if vertical and ctx.rtl and (crossAlign = "start" or crossAlign = "end")
+        if crossAlign = "start"
+            crossAlign = "end"
+        else
+            crossAlign = "start"
+        end if
+    end if
+    lineDist = DKL_Distribute(crossAlign, crossFinal - totalCross, lines.Count())
+    crossPos = lineDist.start
+    for li = 0 to lines.Count() - 1
+        line = lines[li]
+        if li > 0
+            crossPos = crossPos + lineSpacing / 2.0
+            if lineSep.enabled and lineSep.between
+                DKL_AddSeparator(node, lineSep, not vertical, crossPos + lineDist.gap / 2.0, 0, mainFinal)
+                crossPos = crossPos + lineSep.main
+            end if
+            crossPos = crossPos + lineSpacing / 2.0 + lineDist.gap
+        end if
+        dist = DKL_Distribute(mainAlign, mainFinal - line.main, line.items.Count())
+        cursor = dist.start
+        for k = 0 to line.items.Count() - 1
+            c = line.items[k].node
+            d = line.items[k].div
+            if vertical
+                al = DKL_StrField(d, "alignment_horizontal", "start")
+                c.y = cursor + c.margins.top
+                c.x = crossPos + DKL_AlignOffset(ctx, DKL_CrossAlign(al), line.cross, DKL_OuterW(c), true) + c.margins.left
+            else
+                al = DKL_StrField(d, "alignment_vertical", "top")
+                c.x = cursor + c.margins.left
+                if al = "baseline" and c.baseline <> invalid
+                    c.y = crossPos + line.baseline - c.baseline
+                else
+                    c.y = crossPos + DKL_AlignOffset(ctx, DKL_CrossAlign(al), line.cross, DKL_OuterH(c), false) + c.margins.top
+                end if
+            end if
+            cursor = cursor + DKL_OuterMain(c, vertical)
+            if k < line.items.Count() - 1
+                cursor = cursor + spacing / 2.0
+                if sep.enabled and sep.between
+                    DKL_AddSeparator(node, sep, vertical, cursor + dist.gap / 2.0, crossPos, line.cross)
+                    cursor = cursor + sep.main
+                end if
+                cursor = cursor + spacing / 2.0 + dist.gap
+            end if
+            node.children.Push(c)
+        end for
+        crossPos = crossPos + line.cross
+    end for
+    if vertical
+        return { w: crossFinal, h: mainFinal }
+    end if
+    if ctx.rtl then DKL_MirrorChildren(node, mainFinal)
+    return { w: mainFinal, h: crossFinal }
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Grid
+
+function DKL_LayoutGrid(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    cols = DKL_Round(DKL_NumField(div, "column_count", 1))
+    if cols < 1 then cols = 1
+    items = DKL_VisibleItems(div, node.path)
+
+    ' Place items row-major honoring spans.
+    occupied = {}
+    cells = []
+    row = 0
+    col = 0
+    rowsCount = 0
+    for each it in items
+        cs = DKL_Round(DKL_NumField(it.div, "column_span", 1))
+        rs = DKL_Round(DKL_NumField(it.div, "row_span", 1))
+        if cs < 1 then cs = 1
+        if rs < 1 then rs = 1
+        if cs > cols then cs = cols
+        placed = false
+        while not placed
+            if col + cs > cols
+                col = 0
+                row = row + 1
+            end if
+            free = true
+            for r = row to row + rs - 1
+                for c = col to col + cs - 1
+                    if occupied[r.ToStr() + ":" + c.ToStr()] = true then free = false
+                end for
+            end for
+            if free
+                placed = true
+            else
+                col = col + 1
+            end if
+        end while
+        for r = row to row + rs - 1
+            for c = col to col + cs - 1
+                occupied[r.ToStr() + ":" + c.ToStr()] = true
+            end for
+        end for
+        cells.Push({ item: it, row: row, col: col, rs: rs, cs: cs, node: invalid })
+        if row + rs > rowsCount then rowsCount = row + rs
+        col = col + cs
+    end for
+
+    ' Column widths.
+    colW = []
+    colWeight = []
+    for c = 0 to cols - 1
+        colW.Push(0.0)
+        colWeight.Push(0.0)
+    end for
+    aw = cw
+    if aw < 0 then aw = lw
+    for each cell in cells
+        spec = DKL_WidthSpec(ctx, cell.item.div)
+        if cell.cs = 1
+            if spec.kind = "match" and cw >= 0
+                wgt = spec.weight
+                if wgt <= 0 then wgt = 1.0
+                if wgt > colWeight[cell.col] then colWeight[cell.col] = wgt
+            else
+                n = DKL_MeasureOuter(cell.item.div, ctx, cell.item.path, aw, -1, -2, -2)
+                if DKL_OuterW(n) > colW[cell.col] then colW[cell.col] = DKL_OuterW(n)
+            end if
+        end if
+    end for
+    if cw >= 0
+        fixedSum = 0.0
+        totalWeight = 0.0
+        for c = 0 to cols - 1
+            if colWeight[c] > 0
+                totalWeight = totalWeight + colWeight[c]
+            else
+                fixedSum = fixedSum + colW[c]
+            end if
+        end for
+        if totalWeight > 0
+            remaining = DKL_Max(0, cw - fixedSum)
+            for c = 0 to cols - 1
+                if colWeight[c] > 0 then colW[c] = remaining * colWeight[c] / totalWeight
+            end for
+        end if
+    end if
+    ' Spanning items with explicit sizes grow their last column.
+    for each cell in cells
+        if cell.cs > 1 and DKL_WidthSpec(ctx, cell.item.div).kind <> "match"
+            n = DKL_MeasureOuter(cell.item.div, ctx, cell.item.path, aw, -1, -2, -2)
+            span = DKL_SumRange(colW, cell.col, cell.cs)
+            if DKL_OuterW(n) > span and colWeight[cell.col + cell.cs - 1] = 0
+                colW[cell.col + cell.cs - 1] = colW[cell.col + cell.cs - 1] + DKL_OuterW(n) - span
+            end if
+        end if
+    end for
+
+    ' Row heights.
+    rowH = []
+    rowWeight = []
+    for r = 0 to rowsCount - 1
+        rowH.Push(0.0)
+        rowWeight.Push(0.0)
+    end for
+    for each cell in cells
+        spanW = DKL_SumRange(colW, cell.col, cell.cs)
+        hs = DKL_HeightSpec(ctx, cell.item.div)
+        wf = -1
+        if DKL_WidthSpec(ctx, cell.item.div).kind = "match"
+            margins = DKL_Insets(ctx, DKL_Get(cell.item.div, "margins"))
+            wf = DKL_Max(0, spanW - margins.left - margins.right)
+        end if
+        if hs.kind = "match" and ch >= 0
+            wgt = hs.weight
+            if wgt <= 0 then wgt = 1.0
+            if cell.rs = 1 and wgt > rowWeight[cell.row] then rowWeight[cell.row] = wgt
+            cell.node = invalid
+        else
+            hf = -1
+            if hs.kind = "match" then hf = -2
+            cell.node = DKL_MeasureOuter(cell.item.div, ctx, cell.item.path, spanW, -1, wf, hf)
+            if cell.rs = 1 and DKL_OuterH(cell.node) > rowH[cell.row] then rowH[cell.row] = DKL_OuterH(cell.node)
+        end if
+    end for
+    if ch >= 0
+        fixedSum = 0.0
+        totalWeight = 0.0
+        for r = 0 to rowsCount - 1
+            if rowWeight[r] > 0
+                totalWeight = totalWeight + rowWeight[r]
+            else
+                fixedSum = fixedSum + rowH[r]
+            end if
+        end for
+        if totalWeight > 0
+            remaining = DKL_Max(0, ch - fixedSum)
+            for r = 0 to rowsCount - 1
+                if rowWeight[r] > 0 then rowH[r] = remaining * rowWeight[r] / totalWeight
+            end for
+        end if
+    end if
+    for each cell in cells
+        if cell.rs > 1 and cell.node <> invalid
+            span = DKL_SumRange(rowH, cell.row, cell.rs)
+            last = cell.row + cell.rs - 1
+            if DKL_OuterH(cell.node) > span and rowWeight[last] = 0 then rowH[last] = rowH[last] + DKL_OuterH(cell.node) - span
+        end if
+    end for
+
+    totalW = DKL_SumRange(colW, 0, cols)
+    totalH = DKL_SumRange(rowH, 0, rowsCount)
+    ha = DKL_StrField(div, "content_alignment_horizontal", "start")
+    va = DKL_StrField(div, "content_alignment_vertical", "top")
+    ' Grid content alignment positions the whole grid inside a larger box.
+    gridX = 0.0
+    gridY = 0.0
+    if cw >= 0 then gridX = DKL_PhysicalOffsetH(ctx, ha, cw, totalW)
+    if ch >= 0 then gridY = DKL_AlignOffset(ctx, DKL_CrossAlign(va), ch, totalH, false)
+    for each cell in cells
+        spanW = DKL_SumRange(colW, cell.col, cell.cs)
+        spanH = DKL_SumRange(rowH, cell.row, cell.rs)
+        wf = -1
+        hf = -1
+        margins = DKL_Insets(ctx, DKL_Get(cell.item.div, "margins"))
+        if DKL_WidthSpec(ctx, cell.item.div).kind = "match" then wf = DKL_Max(0, spanW - margins.left - margins.right)
+        if DKL_HeightSpec(ctx, cell.item.div).kind = "match" then hf = DKL_Max(0, spanH - margins.top - margins.bottom)
+        c = DKL_MeasureOuter(cell.item.div, ctx, cell.item.path, spanW, spanH, wf, hf)
+        x0 = DKL_SumRange(colW, 0, cell.col)
+        if ctx.rtl then x0 = totalW - x0 - spanW
+        y0 = DKL_SumRange(rowH, 0, cell.row)
+        al = DKL_StrField(cell.item.div, "alignment_horizontal", "start")
+        av = DKL_StrField(cell.item.div, "alignment_vertical", "top")
+        c.x = gridX + x0 + DKL_PhysicalOffsetH(ctx, al, spanW, DKL_OuterW(c)) + c.margins.left
+        c.y = gridY + y0 + DKL_AlignOffset(ctx, DKL_CrossAlign(av), spanH, DKL_OuterH(c), false) + c.margins.top
+        c.gridCell = { row: cell.row, col: cell.col, rs: cell.rs, cs: cell.cs }
+        node.children.Push(c)
+    end for
+    node.grid = { colWidths: colW, rowHeights: rowH, columns: cols, rows: rowsCount }
+    w = cw
+    if w < 0 then w = totalW
+    h = ch
+    if h < 0 then h = totalH
+    return { w: w, h: h }
+end function
+
+function DKL_SumRange(arr as object, start as integer, count as integer) as dynamic
+    s = 0.0
+    for i = start to start + count - 1
+        if i < arr.Count() then s = s + arr[i]
+    end for
+    return s
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Gallery
+
+function DKL_LayoutGallery(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    vertical = DKL_StrField(div, "orientation", "horizontal") = "vertical"
+    if vertical
+        mainSize = ch : crossSize = cw : crossLimit = lw : mainLimit = lh
+    else
+        mainSize = cw : crossSize = ch : crossLimit = lh : mainLimit = lw
+    end if
+    spacing = DKL_ToPx(ctx, DKL_Get(div, "item_spacing", 8))
+    crossSpacing = spacing
+    if DKL_IsNumber(DKL_Get(div, "cross_spacing")) then crossSpacing = DKL_ToPx(ctx, DKL_Get(div, "cross_spacing"))
+    lanes = DKL_Round(DKL_NumField(div, "column_count", 1))
+    if lanes < 1 then lanes = 1
+    crossAvail = crossSize
+    if crossAvail < 0 then crossAvail = crossLimit
+    laneCross = crossAvail
+    if lanes > 1 and crossAvail >= 0 then laneCross = (crossAvail - crossSpacing * (lanes - 1)) / lanes
+    viewportMain = mainSize
+    if viewportMain < 0 then viewportMain = mainLimit
+    crossAlign = DKL_StrField(div, "cross_content_alignment", "start")
+
+    items = DKL_VisibleItems(div, node.path)
+    nodes = []
+    for each it in items
+        mspec = DKL_MainSpec(ctx, it.div, vertical)
+        cspec = DKL_CrossSpec(ctx, it.div, vertical)
+        margins = DKL_Insets(ctx, DKL_Get(it.div, "margins"))
+        mf = -1
+        if mspec.kind = "match"
+            if viewportMain >= 0
+                if vertical
+                    mf = DKL_Max(0, viewportMain - margins.top - margins.bottom)
+                else
+                    mf = DKL_Max(0, viewportMain - margins.left - margins.right)
+                end if
+            else
+                mf = -2
+            end if
+        end if
+        cf = -1
+        if cspec.kind = "match"
+            if crossSize >= 0
+                if vertical
+                    cf = DKL_Max(0, laneCross - margins.left - margins.right)
+                else
+                    cf = DKL_Max(0, laneCross - margins.top - margins.bottom)
+                end if
+            else
+                cf = -2
+            end if
+        end if
+        nodes.Push(DKL_MeasureAxis(it, ctx, vertical, -1, laneCross, mf, cf))
+    end for
+
+    ' Lane cross size when the gallery wraps its content.
+    if crossSize < 0 or laneCross < 0
+        laneCross = 0.0
+        for each c in nodes
+            v = DKL_OuterCross(c, vertical)
+            if v > laneCross then laneCross = v
+        end for
+        ' re-measure match_parent cross items to the lane size
+        for i = 0 to nodes.Count() - 1
+            if DKL_CrossSpec(ctx, items[i].div, vertical).kind = "match"
+                c = nodes[i]
+                fm = -1
+                if DKL_MainSpec(ctx, items[i].div, vertical).kind = "match"
+                    if vertical
+                        fm = c.h
+                    else
+                        fm = c.w
+                    end if
+                end if
+                nodes[i] = DKL_MeasureAxis(items[i], ctx, vertical, -1, laneCross, fm, DKL_Max(0, laneCross - DKL_MarginsCross(c, vertical)))
+            end if
+        end for
+    end if
+
+    ' Main axis slots: item i goes to lane (i mod lanes), slot floor(i / lanes).
+    slots = []
+    for i = 0 to nodes.Count() - 1
+        s = Int(i / lanes)
+        while slots.Count() <= s
+            slots.Push(0.0)
+        end while
+        v = DKL_OuterMain(nodes[i], vertical)
+        if v > slots[s] then slots[s] = v
+    end for
+    slotPos = []
+    cursor = 0.0
+    for s = 0 to slots.Count() - 1
+        slotPos.Push(cursor)
+        cursor = cursor + slots[s]
+        if s < slots.Count() - 1 then cursor = cursor + spacing
+    end for
+    contentLength = cursor
+
+    offsets = []
+    sizes = []
+    for i = 0 to nodes.Count() - 1
+        c = nodes[i]
+        lane = i mod lanes
+        s = Int(i / lanes)
+        laneStart = lane * (laneCross + crossSpacing)
+        al = crossAlign
+        if vertical
+            c.y = slotPos[s] + c.margins.top
+            own = DKL_Get(items[i].div, "alignment_horizontal")
+            if own <> invalid
+                c.x = laneStart + DKL_PhysicalOffsetH(ctx, own, laneCross, DKL_OuterW(c)) + c.margins.left
+            else
+                c.x = laneStart + DKL_AlignOffset(ctx, DKL_LogicalToAlign(al), laneCross, DKL_OuterW(c), true) + c.margins.left
+            end if
+            offsets.Push(c.y - c.margins.top)
+            sizes.Push(DKL_OuterH(c))
+        else
+            c.x = slotPos[s] + c.margins.left
+            own = DKL_Get(items[i].div, "alignment_vertical")
+            if own <> invalid
+                c.y = laneStart + DKL_AlignOffset(ctx, DKL_CrossAlign(own), laneCross, DKL_OuterH(c), false) + c.margins.top
+            else
+                c.y = laneStart + DKL_AlignOffset(ctx, DKL_VerticalFromLogical(al), laneCross, DKL_OuterH(c), false) + c.margins.top
+            end if
+            offsets.Push(c.x - c.margins.left)
+            sizes.Push(DKL_OuterW(c))
+        end if
+        c.itemIndex = items[i].index
+        node.children.Push(c)
+    end for
+
+    crossTotal = laneCross * lanes + crossSpacing * (lanes - 1)
+    mainFinal = mainSize
+    if mainFinal < 0
+        mainFinal = contentLength
+        if mainLimit >= 0 and mainFinal > mainLimit then mainFinal = mainLimit
+    end if
+    crossFinal = crossSize
+    if crossFinal < 0 then crossFinal = crossTotal
+    if vertical
+        padStart = node.paddings.top
+        padEnd = node.paddings.bottom
+    else
+        padStart = node.paddings.left
+        padEnd = node.paddings.right
+    end if
+    node.scroll = {
+        kind: "gallery"
+        vertical: vertical
+        offsets: offsets
+        sizes: sizes
+        contentLength: contentLength + padStart + padEnd
+        viewport: mainFinal + padStart + padEnd
+        padStart: padStart
+        padEnd: padEnd
+        paging: DKL_StrField(div, "scroll_mode", "default") = "paging"
+        defaultItem: DKL_Round(DKL_NumField(div, "default_item", 0))
+        lanes: lanes
+    }
+    if vertical then return { w: crossFinal, h: mainFinal }
+    return { w: mainFinal, h: crossFinal }
+end function
+
+' start/center/end gallery alignment -> physical horizontal alignment value.
+function DKL_LogicalToAlign(al as string) as string
+    if al = "center" then return "center"
+    if al = "end" then return "end"
+    return "start"
+end function
+
+function DKL_VerticalFromLogical(al as string) as string
+    if al = "center" then return "center"
+    if al = "end" then return "bottom"
+    return "top"
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Pager
+
+function DKL_LayoutPager(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    vertical = DKL_StrField(div, "orientation", "horizontal") = "vertical"
+    if vertical
+        mainSize = ch : crossSize = cw : crossLimit = lw : mainLimit = lh
+    else
+        mainSize = cw : crossSize = ch : crossLimit = lh : mainLimit = lw
+    end if
+    viewport = mainSize
+    if viewport < 0 then viewport = mainLimit
+    if viewport < 0 then viewport = 0
+    spacing = DKL_FixedPx(ctx, DKL_Get(div, "item_spacing"), 0)
+    mode = DKL_Get(div, "layout_mode")
+    modeType = DKL_StrField(mode, "type", "percentage")
+    wrapPages = false
+    if modeType = "fixed"
+        neighbour = DKL_FixedPx(ctx, DKL_Get(mode, "neighbour_page_width"), 0)
+        pageMain = DKL_Max(0, viewport - 2 * (neighbour + spacing))
+    else if modeType = "wrap_content"
+        pageMain = -1
+        wrapPages = true
+    else
+        pct = DKL_NumField(DKL_Get(mode, "page_width"), "value", 100)
+        pageMain = viewport * pct / 100.0
+    end if
+    crossAvail = crossSize
+    if crossAvail < 0 then crossAvail = crossLimit
+    items = DKL_VisibleItems(div, node.path)
+    nodes = []
+    for each it in items
+        margins = DKL_Insets(ctx, DKL_Get(it.div, "margins"))
+        mspec = DKL_MainSpec(ctx, it.div, vertical)
+        mf = -1
+        if not wrapPages and mspec.kind <> "fixed"
+            if vertical
+                mf = DKL_Max(0, pageMain - margins.top - margins.bottom)
+            else
+                mf = DKL_Max(0, pageMain - margins.left - margins.right)
+            end if
+        else if wrapPages and mspec.kind = "match"
+            mf = -2
+        end if
+        cf = -1
+        if DKL_CrossSpec(ctx, it.div, vertical).kind = "match" and crossSize < 0 then cf = -2
+        availMain = pageMain
+        if wrapPages then availMain = viewport
+        nodes.Push(DKL_MeasureAxis(it, ctx, vertical, availMain, crossAvail, mf, cf))
+    end for
+    cross = crossSize
+    if cross < 0
+        cross = 0.0
+        for each c in nodes
+            v = DKL_OuterCross(c, vertical)
+            if v > cross then cross = v
+        end for
+        for i = 0 to nodes.Count() - 1
+            if DKL_CrossSpec(ctx, items[i].div, vertical).kind = "match"
+                c = nodes[i]
+                fm = -1
+                if not wrapPages
+                    if vertical
+                        fm = c.h
+                    else
+                        fm = c.w
+                    end if
+                end if
+                nodes[i] = DKL_MeasureAxis(items[i], ctx, vertical, viewport, cross, fm, DKL_Max(0, cross - DKL_MarginsCross(c, vertical)))
+            end if
+        end for
+    end if
+    crossAlign = DKL_StrField(div, "cross_axis_alignment", "start")
+    scrollAlign = DKL_StrField(div, "scroll_axis_alignment", "center")
+    cursor = 0.0
+    pageOffsets = []
+    pagePositions = []
+    pageSizes = []
+    for i = 0 to nodes.Count() - 1
+        c = nodes[i]
+        slot = pageMain
+        if wrapPages then slot = DKL_OuterMain(c, vertical)
+        if vertical
+            c.y = cursor + (slot - DKL_OuterH(c)) / 2.0 + c.margins.top
+            c.x = DKL_AlignOffset(ctx, DKL_LogicalToAlign(crossAlign), cross, DKL_OuterW(c), true) + c.margins.left
+        else
+            c.x = cursor + (slot - DKL_OuterW(c)) / 2.0 + c.margins.left
+            c.y = DKL_AlignOffset(ctx, DKL_VerticalFromLogical(crossAlign), cross, DKL_OuterH(c), false) + c.margins.top
+        end if
+        alignShift = 0.0
+        if scrollAlign = "center"
+            alignShift = (viewport - slot) / 2.0
+        else if scrollAlign = "end"
+            alignShift = viewport - slot
+        end if
+        pagePositions.Push(cursor)
+        pageSizes.Push(slot)
+        pageOffsets.Push(cursor - alignShift)
+        c.itemIndex = items[i].index
+        node.children.Push(c)
+        cursor = cursor + slot + spacing
+    end for
+    if vertical
+        padStart = node.paddings.top
+    else
+        padStart = node.paddings.left
+    end if
+    node.scroll = {
+        kind: "pager"
+        vertical: vertical
+        offsets: pageOffsets
+        positions: pagePositions
+        sizes: pageSizes
+        viewport: viewport
+        pageSize: pageMain
+        spacing: spacing
+        contentLength: DKL_Max(0, cursor - spacing)
+        padStart: padStart
+        padEnd: 0
+        infinite: DKL_BoolField(div, "infinite_scroll", false)
+        defaultItem: DKL_Round(DKL_NumField(div, "default_item", 0))
+    }
+    if vertical then return { w: cross, h: viewport }
+    return { w: viewport, h: cross }
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Tabs
+
+function DKL_TabTitleStyle(ctx as object, div as object) as object
+    st = DKL_Get(div, "tab_title_style", {})
+    unit = DKL_StrField(st, "font_size_unit", "sp")
+    fontSize = DKL_ToPx(ctx, DKL_Get(st, "font_size", 12), unit)
+    lh = DKL_Get(st, "line_height")
+    lineHeight = 0.0
+    if DKL_IsNumber(lh) then lineHeight = DKL_ToPx(ctx, lh, unit)
+    paddings = DKL_Get(st, "paddings")
+    if paddings = invalid then paddings = { left: 8, top: 6, right: 8, bottom: 6 }
+    return {
+        fontSize: fontSize
+        lineHeight: lineHeight
+        fontFamily: DKL_StrField(st, "font_family", "")
+        activeWeight: DKL_FontWeight(st, "active_font_weight", "active_font_weight_value", DKL_FontWeight(st, "font_weight", "font_weight_value", "bold"))
+        inactiveWeight: DKL_FontWeight(st, "inactive_font_weight", "inactive_font_weight_value", DKL_FontWeight(st, "font_weight", "font_weight_value", "regular"))
+        letterSpacing: DKL_NumField(st, "letter_spacing", 0) * fontSize
+        activeTextColor: DKL_Get(st, "active_text_color", "#CC000000")
+        inactiveTextColor: DKL_Get(st, "inactive_text_color", "#80000000")
+        activeBackgroundColor: DKL_Get(st, "active_background_color", "#FFFFDF60")
+        inactiveBackgroundColor: DKL_Get(st, "inactive_background_color", "#00000000")
+        cornerRadius: DKL_Get(st, "corner_radius")
+        cornersRadius: DKL_Get(st, "corners_radius")
+        paddings: DKL_Insets(ctx, paddings)
+        itemSpacing: DKL_ToPx(ctx, DKL_Get(st, "item_spacing", 0))
+        animationDuration: DKL_NumField(st, "animation_duration", 300)
+        animationType: DKL_StrField(st, "animation_type", "slide")
+    }
+end function
+
+function DKL_LayoutTabs(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    style = DKL_TabTitleStyle(ctx, div)
+    titlePad = DKL_Get(div, "title_paddings")
+    if titlePad = invalid then titlePad = { left: 12, right: 12, top: 0, bottom: 8 }
+    titlePad = DKL_Insets(ctx, titlePad)
+    tabItems = DKL_Arr(DKL_Get(div, "items"))
+    selected = DKL_Round(DKL_NumField(div, "selected_tab", 0))
+    st = DKL_Get(ctx.state, node.path)
+    if st <> invalid and st.selectedTab <> invalid then selected = st.selectedTab
+    if selected >= tabItems.Count() then selected = tabItems.Count() - 1
+    if selected < 0 then selected = 0
+
+    titles = []
+    x = titlePad.left
+    titleH = 0.0
+    for i = 0 to tabItems.Count() - 1
+        weight = style.inactiveWeight
+        if i = selected then weight = style.activeWeight
+        props = { text: DKL_StrField(tabItems[i], "title", ""), fontSize: style.fontSize, fontWeight: weight, fontFamily: style.fontFamily, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, maxLines: 1 }
+        r = ctx.measureText(props, -1)
+        tw = r.width + style.paddings.left + style.paddings.right
+        th = r.height + style.paddings.top + style.paddings.bottom
+        titles.Push({ x: x, y: titlePad.top, w: tw, h: th, text: props.text, index: i, textW: r.width, textH: r.height })
+        x = x + tw
+        if i < tabItems.Count() - 1 then x = x + style.itemSpacing
+        if th > titleH then titleH = th
+    end for
+    barW = x + titlePad.right
+    for each t in titles
+        t.h = titleH
+    end for
+    barH = titleH + titlePad.top + titlePad.bottom
+    sepH = 0.0
+    sepRect = invalid
+    if DKL_BoolField(div, "has_separator", false)
+        sp = DKL_Get(div, "separator_paddings")
+        if sp = invalid then sp = { left: 12, right: 12, top: 0, bottom: 0 }
+        sp = DKL_Insets(ctx, sp)
+        lineH = DKL_ToPx(ctx, 1)
+        sepRect = { x: sp.left, y: barH + sp.top, w: 0, h: lineH, right: sp.right }
+        sepH = lineH + sp.top + sp.bottom
+    end if
+    contentTop = barH + sepH
+
+    w = cw
+    if w < 0 then w = lw
+    availH = -1
+    if ch >= 0
+        availH = DKL_Max(0, ch - contentTop)
+    else if lh >= 0
+        availH = DKL_Max(0, lh - contentTop)
+    end if
+    pages = []
+    maxW = barW
+    selH = 0.0
+    for i = 0 to tabItems.Count() - 1
+        d = DKL_Get(tabItems[i], "div")
+        if type(d) = "roAssociativeArray"
+            hf = -1
+            if ch >= 0 and DKL_HeightSpec(ctx, d).kind = "match" then hf = DKL_Max(0, availH - DKL_Insets(ctx, DKL_Get(d, "margins")).top - DKL_Insets(ctx, DKL_Get(d, "margins")).bottom)
+            wf = -1
+            if w < 0 and DKL_WidthSpec(ctx, d).kind = "match" then wf = -2
+            c = DKL_MeasureOuter(d, ctx, DKL_ChildPath(node.path, d, i), w, availH, wf, hf)
+            c.tabIndex = i
+            pages.Push(c)
+            if DKL_OuterW(c) > maxW and w < 0 then maxW = DKL_OuterW(c)
+            if i = selected then selH = DKL_OuterH(c)
+        end if
+    end for
+    if w < 0 then w = maxW
+    for each c in pages
+        c.x = c.tabIndex * w + c.margins.left
+        c.y = contentTop + c.margins.top
+        node.children.Push(c)
+    end for
+    if sepRect <> invalid then sepRect.w = DKL_Max(0, w - sepRect.x - sepRect.right)
+    h = ch
+    if h < 0 then h = contentTop + selH
+    node.tabs = {
+        titles: titles
+        selected: selected
+        style: style
+        barHeight: barH
+        barWidth: barW
+        separator: sepRect
+        contentTop: contentTop
+        pageWidth: w
+    }
+    return { w: w, h: h }
+end function
+
+' ---------------------------------------------------------------------------------------------
+' State
+
+function DKL_LayoutState(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    active = DKL_StateActive(node.div)
+    node.stateId = active.stateId
+    items = []
+    if type(active.div) = "roAssociativeArray" and not DKL_IsGone(active.div)
+        p = DKL_Get(active.div, "__path")
+        if not DKL_IsString(p) then p = node.path + "/" + active.stateId
+        items.Push({ div: active.div, path: p, index: 0 })
+    end if
+    return DKL_LayoutOverlap(node, ctx, items, cw, ch, lw, lh)
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Leaf divs
+
+function DKL_LayoutText(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    style = DKL_TextStyle(ctx, div)
+    style.fontSize = DKL_MaxRangeFontSize(ctx, div, style.fontSize)
+    maxW = cw
+    if maxW < 0 then maxW = lw
+    images = DKL_Arr(DKL_Get(div, "images"))
+    if style.text = "" and images.Count() > 0
+        iw = 0.0
+        ih = 0.0
+        for each img in images
+            iw = iw + DKL_FixedPx(ctx, DKL_Get(img, "width"), 20)
+            ih = DKL_Max(ih, DKL_FixedPx(ctx, DKL_Get(img, "height"), 20))
+        end for
+        node.text = style
+        node.baseline = ih
+        return { w: iw, h: ih }
+    end if
+    r = ctx.measureText(style, maxW)
+    node.text = style
+    node.textLines = r.lines
+    lineH = style.lineHeight
+    if lineH <= 0 then lineH = style.fontSize * 1.25
+    node.baseline = (lineH - style.fontSize) / 2.0 + style.fontSize * 0.8
+    return { w: r.width, h: r.height }
+end function
+
+function DKL_LayoutImage(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    url = DKL_Get(node.div, "image_url", DKL_Get(node.div, "gif_url"))
+    natural = invalid
+    if DKL_IsString(url) then natural = ctx.imageSizes[url]
+    if natural = invalid then return { w: 0.0, h: 0.0 }
+    w = natural.w
+    h = natural.h
+    if cw >= 0 and ch < 0 and w > 0
+        h = h * cw / w
+        w = cw
+    else if ch >= 0 and cw < 0 and h > 0
+        w = w * ch / h
+        h = ch
+    end if
+    if cw < 0 and lw >= 0 and w > lw
+        if w > 0 then h = h * lw / w
+        w = lw
+    end if
+    return { w: w, h: h }
+end function
+
+function DKL_LayoutSeparator(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    st = DKL_Get(node.div, "delimiter_style")
+    orientation = DKL_StrField(st, "orientation", "horizontal")
+    thickness = DKL_ToPx(ctx, 1)
+    if orientation = "vertical" then return { w: thickness, h: 0.0 }
+    return { w: 0.0, h: thickness }
+end function
+
+function DKL_IndicatorShapes(ctx as object, div as object) as object
+    activeScale = DKL_NumField(div, "active_item_size", 1.3)
+    shape = DKL_Get(div, "shape")
+    base = DKL_DrawableSize(ctx, { shape: shape })
+    if shape = invalid
+        base = { w: DKL_ToPx(ctx, 10), h: DKL_ToPx(ctx, 10), shape: "rounded_rectangle", radius: DKL_ToPx(ctx, 5) }
+    end if
+    inactive = { w: base.w, h: base.h, radius: base.radius, shape: base.shape, color: DKL_Get(div, "inactive_item_color", "#33919CB5"), stroke: invalid }
+    active = { w: base.w * activeScale, h: base.h * activeScale, radius: base.radius * activeScale, shape: base.shape, color: DKL_Get(div, "active_item_color", "#FFDC60"), stroke: invalid }
+    a = DKL_Get(div, "active_shape")
+    if DKL_IsAA(a)
+        s = DKL_DrawableSize(ctx, { shape: a })
+        active = { w: s.w, h: s.h, radius: s.radius, shape: s.shape, color: DKL_Get(a, "background_color", active.color), stroke: DKL_Get(a, "stroke") }
+    end if
+    ia = DKL_Get(div, "inactive_shape")
+    if DKL_IsAA(ia)
+        s = DKL_DrawableSize(ctx, { shape: ia })
+        inactive = { w: s.w, h: s.h, radius: s.radius, shape: s.shape, color: DKL_Get(ia, "background_color", inactive.color), stroke: DKL_Get(ia, "stroke") }
+    end if
+    placement = DKL_Get(div, "items_placement")
+    sbc = DKL_FixedPx(ctx, DKL_Get(div, "space_between_centers"), 15)
+    stretch = false
+    itemSpacing = DKL_ToPx(ctx, 5)
+    maxVisible = 10
+    if DKL_IsAA(placement)
+        if DKL_StrField(placement, "type") = "stretch"
+            stretch = true
+            itemSpacing = DKL_FixedPx(ctx, DKL_Get(placement, "item_spacing"), 5)
+            maxVisible = DKL_Round(DKL_NumField(placement, "max_visible_items", 10))
+        else
+            sbc = DKL_FixedPx(ctx, DKL_Get(placement, "space_between_centers"), 15)
+        end if
+    end if
+    return { active: active, inactive: inactive, spaceBetweenCenters: sbc, stretch: stretch, itemSpacing: itemSpacing, maxVisible: maxVisible }
+end function
+
+function DKL_LayoutIndicator(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    count = 0
+    pid = DKL_Get(div, "pager_id")
+    if DKL_IsString(pid) and ctx.pagerCounts[pid] <> invalid then count = ctx.pagerCounts[pid]
+    shapes = DKL_IndicatorShapes(ctx, div)
+    node.indicator = { count: count, shapes: shapes }
+    h = DKL_Max(shapes.active.h, shapes.inactive.h)
+    if count = 0 then return { w: 0.0, h: h }
+    if shapes.stretch
+        w = cw
+        if w < 0 then w = lw
+        if w < 0
+            visible = DKL_Min(count, shapes.maxVisible)
+            w = visible * shapes.inactive.w + (visible - 1) * shapes.itemSpacing
+        end if
+        return { w: w, h: h }
+    end if
+    w = (count - 1) * shapes.spaceBetweenCenters + DKL_Max(shapes.active.w, shapes.inactive.w)
+    return { w: w, h: h }
+end function
+
+function DKL_LayoutSlider(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    thumb = DKL_DrawableSize(ctx, DKL_Get(div, "thumb_style"))
+    thumb2 = DKL_DrawableSize(ctx, DKL_Get(div, "thumb_secondary_style"))
+    active = DKL_DrawableSize(ctx, DKL_Get(div, "track_active_style"))
+    inactive = DKL_DrawableSize(ctx, DKL_Get(div, "track_inactive_style"))
+    h = DKL_Max(DKL_Max(thumb.h, thumb2.h), DKL_Max(active.h, inactive.h))
+    w = cw
+    if w < 0 then w = lw
+    if w < 0 then w = DKL_ToPx(ctx, 200)
+    node.slider = { thumb: thumb, thumbSecondary: thumb2, trackActive: active, trackInactive: inactive }
+    return { w: w, h: h }
+end function
+
+function DKL_LayoutInput(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    div = node.div
+    style = DKL_TextStyle(ctx, div, "hint_text")
+    lines = DKL_Round(DKL_NumField(div, "max_visible_lines", 1))
+    if lines < 1 then lines = 1
+    if node.type = "select" or DKL_StrField(div, "keyboard_type", "multi_line_text") <> "multi_line_text" then lines = 1
+    probe = { text: "Ag", fontSize: style.fontSize, fontWeight: style.fontWeight, fontFamily: style.fontFamily, lineHeight: style.lineHeight, letterSpacing: 0, maxLines: 1 }
+    r = ctx.measureText(probe, -1)
+    lineH = r.height
+    node.text = style
+    node.baseline = (lineH - style.fontSize) / 2.0 + style.fontSize * 0.8
+    w = cw
+    if w < 0
+        hintW = ctx.measureText({ text: style.text, fontSize: style.fontSize, fontWeight: style.fontWeight, fontFamily: style.fontFamily, lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, maxLines: 1 }, lw).width
+        w = hintW
+    end if
+    return { w: w, h: lineH * lines }
+end function
+
+function DKL_LayoutVideo(node as object, ctx as object, cw as dynamic, ch as dynamic, lw as dynamic, lh as dynamic) as object
+    w = cw
+    if w < 0 then w = lw
+    if w < 0 then w = 0.0
+    h = ch
+    if h < 0 then h = w * 9.0 / 16.0
+    return { w: w, h: h }
+end function
+
+' ---------------------------------------------------------------------------------------------
+' Tree utilities
+
+' Depth-first list of all layout nodes with absolute positions (ignoring scroll offsets).
+function DKL_Flatten(root as object) as object
+    res = []
+    DKL_FlattenInto(root, 0, 0, res)
+    return res
+end function
+
+sub DKL_FlattenInto(node as object, ox as dynamic, oy as dynamic, res as object)
+    ax = ox + node.x
+    ay = oy + node.y
+    res.Push({ node: node, x: ax, y: ay, w: node.w, h: node.h })
+    for each c in node.children
+        DKL_FlattenInto(c, ax, ay, res)
+    end for
+end sub
+
+' Finds the layout node with the given path (or invalid).
+function DKL_FindByPath(root as object, path as string) as dynamic
+    if root.path = path then return root
+    for each c in root.children
+        r = DKL_FindByPath(c, path)
+        if r <> invalid then return r
+    end for
+    return invalid
+end function
