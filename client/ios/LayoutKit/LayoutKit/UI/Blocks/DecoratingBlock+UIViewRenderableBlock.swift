@@ -1102,6 +1102,7 @@ extension DecoratingView: UIGestureRecognizerDelegate {
 /// A view that reacts to the focus engine; lets tests drive focus changes without a focus system.
 protocol FocusChangeHandling: UIView {
   func handleFocusChange(isFocused: Bool, coordinator: UIFocusAnimationCoordinator?)
+  func nextFocusTarget(from previous: UIView, heading: UIFocusHeading) -> UIView?
 }
 
 extension DecoratingView: FocusChangeHandling {}
@@ -1119,7 +1120,7 @@ extension DecoratingView {
   var isTVFocusable: Bool {
     guard let model, isEnabled else { return false }
     return model.shouldHandleTap || model.focusActions != nil || model.blurActions != nil
-      || model.focusedAppearance != nil
+      || model.focusedAppearance?.hasAppearance == true
   }
 
   override var canBecomeFocused: Bool {
@@ -1146,6 +1147,45 @@ extension DecoratingView {
   override func willMove(toSuperview newSuperview: UIView?) {
     super.willMove(toSuperview: newSuperview)
     focusShadowView = nil
+  }
+
+  /// Moves the focus to the element from `focus.next_focus_ids` instead of the nearest one.
+  override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+    guard let previous = context.previouslyFocusedView,
+          let target = nextFocusTarget(from: previous, heading: context.focusHeading),
+          target !== context.nextFocusedView,
+          let host = sequence(first: superview, next: { $0?.superview })
+            .lazy.compactMap({ $0 as? FocusRedirectHost }).first else {
+      return super.shouldUpdateFocus(in: context)
+    }
+    onMainThreadAsync {
+      host.redirectFocus(to: target)
+    }
+    return false
+  }
+
+  /// The element from `focus.next_focus_ids` of the innermost element containing `previous`
+  /// that defines an id for `heading`. Only this element handles the focus update.
+  func nextFocusTarget(from previous: UIView, heading: UIFocusHeading) -> UIView? {
+    let decoratingViews = sequence(first: previous, next: { $0.superview })
+      .compactMap { $0 as? DecoratingView }
+    guard let owner = decoratingViews.first(where: { $0.nextFocusId(for: heading) != nil }),
+          owner === self,
+          let id = nextFocusId(for: heading),
+          let root = sequence(first: self, next: { $0.superview })
+            .first(where: { $0 is FocusRedirectHost }) ?? window else {
+      return nil
+    }
+    return root.focusTarget(withID: id)
+  }
+
+  private func nextFocusId(for heading: UIFocusHeading) -> String? {
+    guard let ids = model?.focusedAppearance?.nextFocusIds else { return nil }
+    if heading.contains(.up) { return ids.up }
+    if heading.contains(.down) { return ids.down }
+    if heading.contains(.left) { return ids.left }
+    if heading.contains(.right) { return ids.right }
+    return nil
   }
 
   override func didUpdateFocus(
@@ -1183,7 +1223,8 @@ extension DecoratingView {
 
   /// Lets the card re-render the element with `focus.border` / `focus.background` applied.
   private func reportFocusChange(isFocused: Bool) {
-    guard let model, model.focusedAppearance != nil, let path = model.path else { return }
+    guard let model, model.focusedAppearance?.hasAppearance == true,
+          let path = model.path else { return }
     observer?.focusedElementChanged(isFocused: isFocused, forPath: path)
   }
 

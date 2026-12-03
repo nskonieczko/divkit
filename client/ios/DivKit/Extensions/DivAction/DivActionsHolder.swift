@@ -55,9 +55,20 @@ extension Block {
     let focusActions = actionsHolder.focus?.onFocus?.nonEmptyUIActions(context: context)
     let blurActions = actionsHolder.focus?.onBlur?.nonEmptyUIActions(context: context)
     // `focus.border` and `focus.background` are applied when the element reports its focus.
+    let hasFocusedLook = actionsHolder.focus?.border != nil
+      || actionsHolder.focus?.background != nil
+    let nextFocusIds = actionsHolder.focus?.nextFocusIds.map {
+      let resolver = context.expressionResolver
+      return FocusedAppearance.NextFocusIds(
+        up: $0.resolveUp(resolver),
+        down: $0.resolveDown(resolver),
+        left: $0.resolveLeft(resolver),
+        right: $0.resolveRight(resolver)
+      )
+    }
     let focusedAppearance: FocusedAppearance? =
-      actionsHolder.focus?.border != nil || actionsHolder.focus?.background != nil
-        ? FocusedAppearance(reportsFocus: true)
+      hasFocusedLook || nextFocusIds?.isEmpty == false
+        ? FocusedAppearance(reportsFocus: hasFocusedLook, nextFocusIds: nextFocusIds)
         : nil
     #else
     let focusActions: NonEmptyArray<UserInterfaceAction>? = nil
