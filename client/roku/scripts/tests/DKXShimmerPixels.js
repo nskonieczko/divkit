@@ -3,17 +3,121 @@
 // Runs the shipped BrightScript kernel and PNG encoder, then decodes their
 // actual PNG bytes. The independent oracle uses Cairo's matrix inverse and
 // numerical integration of rounded silhouettes, not the kernel's arc formula.
-// This proves the source equations and portable RGBA output, not native
-// Skia/Core Animation color management, dithering, or device GPU quantization.
+// Checked-in native Core Animation captures separately validate the iOS
+// working color space. Regenerate those ONLY with --refresh-native on macOS;
+// ordinary runs require neither Swift nor Apple frameworks.
+// This does not prove universal device GPU filtering/dithering/AA equivalence.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { Writable } = require('stream');
+const { execFileSync } = require('child_process');
 const { createCanvas } = require('canvas');
 const { PNG } = require('pngjs');
 const brs = require('brs-node');
 
 const ROOT = path.resolve(__dirname, '../..');
+const FIXTURE = path.join(ROOT, 'src/source/tests/render/fixtures/shimmer/native-core-animation.json');
+if (process.argv.includes('--refresh-native')) refreshNative();
+const native = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+
+function refreshNative() {
+    const build = path.join(ROOT, 'build/dkx-shimmer-native');
+    fs.mkdirSync(path.join(build, 'work'), { recursive: true });
+    const binary = path.join(build, 'exporter');
+    execFileSync('swiftc', [
+        '-module-cache-path', path.join(build, 'cache'),
+        path.join(__dirname, 'DKXShimmerAppleReference.swift'), '-o', binary
+    ], { env: { ...process.env, TMPDIR: path.join(build, 'work') } });
+    const profiles = JSON.parse(execFileSync(binary, ['--profiles'], { input: '[]' }));
+    function profile(name) {
+        const bytes = Buffer.from(profiles[name].icc, 'base64'), tags = {};
+        for (let i = 0; i < bytes.readUInt32BE(128); i++) {
+            const at = 132 + i * 12;
+            tags[bytes.toString('ascii', at, at + 4)] = bytes.readUInt32BE(at + 4);
+        }
+        const columns = ['rXYZ', 'gXYZ', 'bXYZ'].map(tag =>
+            [8, 12, 16].map(offset => bytes.readInt32BE(tags[tag] + offset) / 65536));
+        const result = { name: profiles[name].name, matrixD50: [0, 1, 2].map(row => columns.map(c => c[row])) };
+        if (name === 'generic_rgb') {
+            assert.strictEqual(bytes.toString('ascii', tags.rTRC, tags.rTRC + 4), 'curv');
+            assert.strictEqual(bytes.readUInt32BE(tags.rTRC + 8), 1);
+            result.gamma = bytes.readUInt16BE(tags.rTRC + 12) / 256;
+        }
+        return result;
+    }
+    const jobs = [];
+    const pairs = [
+        ['#000000', '#FFFFFF'], ['#FF0000', '#0000FF'], ['#00FF00', '#FF00FF'],
+        ['#00FF0000', '#800000FF'], ['#80D021F0', '#B014A02F'], ['#1648A0', '#DFA023']
+    ];
+    let seed = 41;
+    const randomColor = () => '#' + Array.from({ length: 4 }, () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return (seed >>> 24).toString(16).padStart(2, '0');
+    }).join('');
+    for (let i = 0; i < 12; i++) pairs.push([randomColor(), randomColor()]);
+    for (const colors of pairs) jobs.push({
+        reference: 'ios', width: 257, height: 3, elapsed: 1,
+        params: { duration: 2, colors, locations: [0, 1] }
+    });
+    for (const angle of [0, 30, 90, 135, 180, 270]) {
+        for (const elapsed of [0.4, 1, 1.6]) jobs.push({
+            reference: 'ios', width: 17, height: 9, elapsed,
+            params: { angle, duration: 2, colors: ['#104017FC', '#A0F0AA20', '#F0204080'], locations: [0.13, 0.44, 0.91] }
+        });
+    }
+    jobs.push({ reference: 'ios', width: 13, height: 7, elapsed: 0.5 });
+    jobs.push({
+        reference: 'ios', width: 8, height: 2, elapsed: 1,
+        params: { angle: 90, duration: 2, colors: ['#FF0000', '#0000FF'], locations: [0, 1] }
+    });
+    for (const job of jobs) job.referenceScale = job.width >= 257 ? 1 : 33;
+    const frames = JSON.parse(execFileSync(binary, [], { input: JSON.stringify(jobs), maxBuffer: 32 * 1024 * 1024 }));
+    // Preserve a counterexample too: native low-resolution raster sampling is
+    // not reproduced by the continuous color-field model. Do not hide that
+    // difference by replacing every native capture with a dense point sample.
+    const probeJob = { ...jobs[22], referenceScale: 1 };
+    const [probe] = JSON.parse(execFileSync(binary, [], { input: JSON.stringify([probeJob]) }));
+    const data = {
+        reference: 'CAGradientLayer.render(in:) into explicit sRGB premultiplied RGBA8',
+        platform: execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim(),
+        scope: 'Core Animation software color/alpha interpolation; not universal device/GPU or edge-AA equivalence',
+        sampling: '18 full-resolution native frames; 20 native 33x-density center-sample frames isolate steep color fields from resolution-dependent native raster sampling',
+        profiles: { srgb: profile('srgb'), generic: profile('generic_rgb') },
+        maxPremultipliedByteError: 2,
+        frames: jobs.map((job, i) => ({ job, rgbaPremultiplied: Buffer.from(frames[i].pixels).toString('base64') })),
+        lowResolutionProbe: {
+            purpose: 'Remaining nonconformance evidence, NOT a passing color-field conformance case',
+            job: probeJob,
+            rgbaPremultiplied: Buffer.from(probe.pixels).toString('base64')
+        }
+    };
+    fs.mkdirSync(path.dirname(FIXTURE), { recursive: true });
+    fs.writeFileSync(FIXTURE, JSON.stringify(data, null, 2) + '\n');
+}
+
+function inverse(matrix) {
+    const [[a, b, c], [d, e, f], [g, h, i]] = matrix;
+    const determinant = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    return [[e * i - f * h, c * h - b * i, b * f - c * e],
+        [f * g - d * i, a * i - c * g, c * d - a * f],
+        [d * h - e * g, b * g - a * h, a * e - b * d]].map(row => row.map(v => v / determinant));
+}
+const multiply = (matrix, vector) => matrix.map(row => row.reduce((sum, v, i) => sum + v * vector[i], 0));
+const clamp = v => Math.max(0, Math.min(1, v));
+const srgbDecode = v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+const srgbEncode = v => v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
+const toGeneric = color => [
+    ...multiply(inverse(native.profiles.generic.matrixD50),
+        multiply(native.profiles.srgb.matrixD50, color.slice(0, 3).map(v => srgbDecode(v / 255))))
+        .map(v => clamp(v) ** (1 / native.profiles.generic.gamma)), color[3]
+];
+const fromGeneric = color => [
+    ...multiply(inverse(native.profiles.srgb.matrixD50),
+        multiply(native.profiles.generic.matrixD50, color.slice(0, 3).map(v => v ** native.profiles.generic.gamma)))
+        .map(v => srgbEncode(clamp(v)) * 255), color[3]
+];
 const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
 const cases = [];
 for (const reference of ['android', 'ios']) {
@@ -109,6 +213,7 @@ function configuration(job) {
         const bytes = color.slice(1).match(/../g).map(value => parseInt(value, 16));
         return bytes.length === 4 ? [...bytes.slice(1), bytes[0]] : [...bytes, 255];
     });
+    if (ios) colors = colors.map(toGeneric);
     const duration = params.duration ?? (ios ? 1 : 1.6);
     const progress = (job.elapsed / duration) % 1;
     const angle = params.angle || 0;
@@ -140,7 +245,7 @@ function configuration(job) {
             (inverse.b * x + inverse.d * y + inverse.f) / job.height :
             (inverse.a * x + inverse.c * y + inverse.e) / job.width;
     }
-    return { colors, positions, field };
+    return { colors, positions, field, ios };
 }
 
 function expectedPixel(job, config, x, y) {
@@ -154,13 +259,16 @@ function expectedPixel(job, config, x, y) {
         const fraction = (value - config.positions[index - 1]) / (config.positions[index] - config.positions[index - 1]);
         color = config.colors[index].map((c, channel) => config.colors[index - 1][channel] * (1 - fraction) + c * fraction);
     }
+    if (config.ios) color = fromGeneric(color);
     const alpha = Math.round(color[3] * coverage(job, x, y));
     return [...color.slice(0, 3).map(c => alpha ? Math.round(c) : 0), alpha];
 }
 
 let source = ['DKVPixel.bs', 'DKVPixelShadow.bs', 'DKXShimmerRender.bs', 'DKVGifDecoder.bs']
     .map(file => fs.readFileSync(path.join(ROOT, 'src/components/divkit/render', file), 'utf8').replace(/^import .*$/gm, '')).join('\n');
-cases.forEach((job, index) => {
+const references = [...native.frames, native.lowResolutionProbe];
+const allJobs = [...cases, ...references.map(frame => frame.job)];
+allJobs.forEach((job, index) => {
     const json = JSON.stringify(job).replaceAll('"', '""');
     source += `\nr = DKXS_Raster(ParseJson("${json}"))\nif not r.ok then throw r.error\n`;
     source += `print "SHIMMER=${index}:"; DKVG_Png(r.pixels, r.width, r.height).ToBase64String()\n`;
@@ -173,13 +281,31 @@ const interpreter = new brs.Interpreter({ stdout, stderr: stdout, post: false, e
 interpreter.exec(parsed.statements);
 assert.deepStrictEqual(interpreter.errors, [], output);
 const lines = output.split(/\r?\n/).filter(line => line.startsWith('SHIMMER='));
-assert.strictEqual(lines.length, cases.length, output);
+assert.strictEqual(lines.length, allJobs.length, output);
 let checkedPixels = 0;
+let nativeProbeMaxError = 0;
 lines.forEach((line, index) => {
     const png = PNG.sync.read(Buffer.from(line.slice(line.indexOf(':') + 1), 'base64'));
-    const job = cases[index], config = configuration(job);
+    const job = allJobs[index], config = configuration(job);
     assert.strictEqual(png.width, Math.ceil(job.width));
     assert.strictEqual(png.height, Math.ceil(job.height));
+    if (index >= cases.length) {
+        const fixture = references[index - cases.length];
+        const isProbe = fixture === native.lowResolutionProbe;
+        const reference = Buffer.from(fixture.rgbaPremultiplied, 'base64');
+        assert.strictEqual(reference.length, png.data.length);
+        for (let at = 0; at < reference.length; at += 4) {
+            const alpha = png.data[at + 3];
+            for (let channel = 0; channel < 4; channel++) {
+                const actual = channel === 3 ? alpha : Math.round(png.data[at + channel] * alpha / 255);
+                const error = Math.abs(actual - reference[at + channel]);
+                if (isProbe) nativeProbeMaxError = Math.max(nativeProbeMaxError, error);
+                else assert(error <= native.maxPremultipliedByteError,
+                    `native case ${index - cases.length} pixel ${at / 4} channel ${channel}: ${actual} != ${reference[at + channel]}`);
+            }
+        }
+        return;
+    }
     for (let y = 0; y < png.height; y++) {
         for (let x = 0; x < png.width; x++) {
             const expected = expectedPixel(job, config, x, y), at = (y * png.width + x) * 4;
@@ -190,3 +316,5 @@ lines.forEach((line, index) => {
     }
 });
 console.log(`PASS: ${cases.length} real BrightScript PNGs, ${checkedPixels} pixel references; every RGBA byte matches exactly.`);
+console.log(`PASS: ${native.frames.length} independent native Core Animation frames; premultiplied error <=${native.maxPremultipliedByteError} bytes.`);
+console.log(`KNOWN LIMITATION: native 1x steep-ramp sampling probe differs by up to ${nativeProbeMaxError} premultiplied bytes; dense point references do not establish device pixel equivalence.`);

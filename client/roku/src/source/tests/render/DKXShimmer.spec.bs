@@ -60,11 +60,34 @@ namespace tests
             job.width = 8
             job.elapsed = 1#
             job.reference = "ios"
-            m.assertEqual(m.pixel(DKXS_Raster(job), 0, 0), [143, 0, 112, 255])
+            m.assertEqual(m.pixel(DKXS_Raster(job), 0, 0), [161, 32, 135, 255])
             job.reference = "android"
             m.assertEqual(m.pixel(DKXS_Raster(job), 0, 0), [191, 0, 64, 255])
             m.assertEqual(m.pixel(DKXS_Raster({ width: 1, height: 1 }), 0, 0), [127, 127, 127, 255])
             m.assertEqual(m.pixel(DKXS_Raster({ width: 1, height: 1, reference: "ios" }), 0, 0), [233, 233, 233, 255])
+        end function
+
+        @it("reproduces native Generic RGB middle gray rather than interpolating sRGB bytes")
+        function _()
+            job = { reference: "ios", width: 257, height: 3, elapsed: 1, params: { duration: 2, colors: ["#000000", "#FFFFFF"], locations: [0, 1] } }
+            ' Native 1x Core Animation fixture: center premultiplied RGBA.
+            m.assertEqual(m.pixel(DKXS_Raster(job), 128, 1), [146, 146, 146, 255])
+            job.reference = "android"
+            m.assertEqual(m.pixel(DKXS_Raster(job), 128, 1), [128, 128, 128, 255])
+        end function
+
+        @it("interpolates transparent iOS colors in native working space before premultiplication")
+        function _()
+            job = { reference: "ios", width: 257, height: 3, elapsed: 1, params: { duration: 2, colors: ["#00FF0000", "#800000FF"], locations: [0, 1] } }
+            actual = m.pixel(DKXS_Raster(job), 128, 1)
+            ' Native 1x fixture [37,8,37,64]; allow one premultiplied byte
+            ' for ICC transform precision and straight-PNG quantization.
+            expected = [37, 8, 37, 64]
+            for channel = 0 to 2
+                premultiplied = Int(actual[channel] * actual[3] / 255# + 0.5#)
+                m.assertTrue(Abs(premultiplied - expected[channel]) <= 1)
+            end for
+            m.assertEqual(actual[3], expected[3])
         end function
 
         @it("keeps transparent stop colors straight until composition and clips rounded alpha analytically")
