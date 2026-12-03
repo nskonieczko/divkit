@@ -311,6 +311,37 @@ namespace tests
             m.assertFalse(DKV_VideoBox(100, 100, invalid, "fill", 1).supported)
         end function
 
+        @it("applies video crop geometry and updates resolution without restarting the stream")
+        function _()
+            source = { type: "video_source", url: "https://example.com/video.mp4", mime_type: "video/mp4", resolution: { type: "resolution", width: 200, height: 100 } }
+            div = { type: "video", video_sources: [source], scale: "fill", width: { type: "fixed", value: 100 }, height: { type: "fixed", value: 100 } }
+            DKV_Render(m.r, div)
+            rec = m.r.nodes["0"]
+            original = rec.ext.video
+            m.assertTrue(original.width = 200 and original.height = 100)
+            m.assertTrue(original.translation[0] = -50)
+            m.assertTrue(rec.ext.layer.clippingRect[2] = 100 and rec.ext.layer.clippingRect[3] = 100)
+            source.resolution.width = 400
+            DKV_Render(m.r, div)
+            m.assertTrue(rec.ext.video.isSameNode(original))
+            m.assertTrue(rec.ext.video.width = 400 and rec.ext.video.translation[0] = -150)
+        end function
+
+        @it("ignores load notifications from replaced image nodes")
+        function _()
+            div = { type: "image", image_url: "pkg:/old.png", width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 20 } }
+            DKV_Render(m.r, div)
+            rec = m.r.nodes["0"]
+            oldPoster = rec.ext.poster
+            div.image_url = "pkg:/new.png"
+            DKV_Render(m.r, div)
+            callback = { dkv: m.r, onStatus: DKV_OnPosterStatus }
+            event = { node: oldPoster, data: "ready", getRoSGNode: DKTM_EventNode, getData: DKTM_EventData }
+            callback.onStatus(event)
+            m.assertFalse(rec.ext.loaded)
+            m.assertFalse(rec.ext.poster.isSameNode(oldPoster))
+        end function
+
     end class
 
 end namespace
@@ -342,4 +373,8 @@ end sub
 
 function DKTM_EventNode() as object
     return m.node
+end function
+
+function DKTM_EventData() as dynamic
+    return m.data
 end function

@@ -250,6 +250,8 @@ sub DKV_OnPosterStatus(event as object)
     if Right(uid, 4) = "_img" then uid = Left(uid, Len(uid) - 4)
     rec = r.uids[uid]
     if rec = invalid then return
+    if rec.ext.poster = invalid then return
+    if rec.ext.poster.isSameNode(node) = false then return
     status = event.getData()
     if status = "ready"
         DKV_OnImageLoaded(r, rec)
@@ -340,7 +342,7 @@ function DKV_PickVideoSource(sources as object) as dynamic
     best = invalid
     for each s in sources
         url = DKL_Get(s, "url")
-        if DKL_IsString(url)
+        if DKL_IsString(url) and url <> ""
             mime = LCase(DKL_StrField(s, "mime_type", ""))
             fmt = DKV_StreamFormat(mime, url)
             if fmt <> ""
@@ -393,7 +395,7 @@ sub DKV_UpdateVideo(r as object, rec as object)
     ext = rec.ext
     src = DKV_PickVideoSource(DKL_Arr(DKL_Get(div, "video_sources")))
     sig = ""
-    if src <> invalid then sig = FormatJson(src)
+    if src <> invalid then sig = FormatJson([src.url, src.format])
     if ext.videoSig <> sig or ext.video = invalid
         if ext.video <> invalid then ext.video.control = "stop"
         DKV_ClearGroup(layer)
