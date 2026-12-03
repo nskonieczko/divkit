@@ -140,6 +140,27 @@
               "text": "Swipe or use the arrows to move the focus, press Select to activate.",
               "font_size": 28,
               "text_color": "#AAAAAA",
+              "ranges": [
+                {
+                  "start": 49,
+                  "end": 55,
+                  "text_color": "#FFFFFF",
+                  "underline": "single",
+                  "actions": [
+                    {
+                      "log_id": "select_inline",
+                      "typed": {
+                        "type": "set_variable",
+                        "variable_name": "selected",
+                        "value": {
+                          "type": "string",
+                          "value": "Inline text action"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
               "margins": {
                 "top": 8
               }

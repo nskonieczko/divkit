@@ -23,6 +23,7 @@
 		C7B66B1DCAE62E1B82D332E7 /* DivKitTVOSFocusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF21185EDEAFDB94E54426DC /* DivKitTVOSFocusTests.swift */; };
 		CC51A0E1DA1F92FFC78ADD5A /* VGSL in Frameworks */ = {isa = PBXBuildFile; productRef = 79686FD1BF7944FF25685FAA /* VGSL */; };
 		D2F8D3E4A2F745BAEDDC5A60 /* DivHostViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8BAB7FD570F5C98B22F844D /* DivHostViewController.swift */; };
+		FB7121D99CC55787BB7C70DE /* DivKitTVOSTextRangeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 425BEFE951ED671981CE561E /* DivKitTVOSTextRangeTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -37,6 +38,7 @@
 
 /* Begin PBXFileReference section */
 		0370575FD3B309F913FC47DA /* DivKitTVOSSliderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DivKitTVOSSliderTests.swift; sourceTree = "<group>"; };
+		425BEFE951ED671981CE561E /* DivKitTVOSTextRangeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DivKitTVOSTextRangeTests.swift; sourceTree = "<group>"; };
 		51087A6B6BDE5CFEE283C8A8 /* DivKitTVOSSelectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DivKitTVOSSelectTests.swift; sourceTree = "<group>"; };
 		56C09A1A736C0F8664DDA18A /* DivKitTVOSPressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DivKitTVOSPressTests.swift; sourceTree = "<group>"; };
 		64379B19B9B5FE82DBA0489F /* Sample.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Sample.json; sourceTree = "<group>"; };
@@ -133,6 +135,7 @@
 				51087A6B6BDE5CFEE283C8A8 /* DivKitTVOSSelectTests.swift */,
 				0370575FD3B309F913FC47DA /* DivKitTVOSSliderTests.swift */,
 				D08C98CE037A7F7315DA893B /* DivKitTVOSSwitchTests.swift */,
+				425BEFE951ED671981CE561E /* DivKitTVOSTextRangeTests.swift */,
 			);
 			path = DivKitTVOSTests;
 			sourceTree = "<group>";
@@ -248,6 +251,7 @@
 				9740CCDFFB11072165237B30 /* DivKitTVOSSelectTests.swift in Sources */,
 				1A36BF0890FAFE95788C5903 /* DivKitTVOSSliderTests.swift in Sources */,
 				BE19E94BFECBC7026409782F /* DivKitTVOSSwitchTests.swift in Sources */,
+				FB7121D99CC55787BB7C70DE /* DivKitTVOSTextRangeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
