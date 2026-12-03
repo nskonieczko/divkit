@@ -1,0 +1,69 @@
+name: DivKitTVOSSample
+options:
+  bundleIdPrefix: com.yandex.divkit
+  deploymentTarget:
+    tvOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGNING_ALLOWED: "NO"
+packages:
+  DivKit:
+    path: ../..
+  VGSL:
+    url: https://github.com/yandex/vgsl.git
+    from: 8.4.0
+targets:
+  DivKitTVOSSample:
+    type: application
+    platform: tvOS
+    sources:
+      - DivKitTVOSSample
+    dependencies:
+      - package: DivKit
+        product: DivKit
+      - package: DivKit
+        product: LayoutKit
+      - package: VGSL
+        product: VGSL
+    info:
+      path: DivKitTVOSSample/Info.plist
+      properties:
+        CFBundleDisplayName: DivKit tvOS
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+  DivKitTVOSSampleTests:
+    type: bundle.unit-test
+    platform: tvOS
+    sources:
+      - ../../DivKitTVOSTests
+    dependencies:
+      - target: DivKitTVOSSample
+      - package: DivKit
+        product: DivKit
+      - package: DivKit
+        product: LayoutKit
+      - package: VGSL
+        product: VGSL
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/DivKitTVOSSample.app/DivKitTVOSSample
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  DivKitTVOSSample:
+    build:
+      targets:
+        DivKitTVOSSample: all
+        DivKitTVOSSampleTests: [test]
+    test:
+      targets:
+        - DivKitTVOSSampleTests

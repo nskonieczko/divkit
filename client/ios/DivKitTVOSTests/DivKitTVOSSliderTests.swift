@@ -20,7 +20,7 @@ final class DivKitTVOSSliderTests: XCTestCase {
   private func setUpView(layoutDirection: UserInterfaceLayoutDirection) {
     components = DivKitComponents(layoutDirection: layoutDirection)
     divView = DivView(divKitComponents: components)
-    window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+    window = UIWindow.makeTVTestWindow()
     window.rootViewController = TVFocusHostViewController(divView: divView)
     window.makeKeyAndVisible()
   }

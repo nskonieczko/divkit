@@ -20,7 +20,7 @@ final class DivKitTVOSFocusTests: XCTestCase {
     )
     divView = DivView(divKitComponents: components)
     hostController = TVFocusHostViewController(divView: divView)
-    window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+    window = UIWindow.makeTVTestWindow()
     window.rootViewController = hostController
     window.makeKeyAndVisible()
 
@@ -28,6 +28,10 @@ final class DivKitTVOSFocusTests: XCTestCase {
       DivViewSource(kind: .json(Self.card), cardId: DivCardID(rawValue: "tvos_focus_test"))
     )
     waitUntil { self.actionableViews.count == 3 }
+    // In a host application the focus engine focuses the first item and performs its
+    // on_focus actions as soon as the window becomes key.
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    handledURLs = []
   }
 
   override func tearDown() {
@@ -84,25 +88,26 @@ final class DivKitTVOSFocusTests: XCTestCase {
 
   func test_focusEngine_focusesItem_scalesIt_andPerformsOnFocusActions() throws {
     let first = actionableViews[0]
-    hostController.preferredFocusTarget = first
-    hostController.setNeedsFocusUpdate()
-    hostController.updateFocusIfNeeded()
-    waitUntil { first.isFocused }
-    try XCTSkipUnless(first.isFocused, "Focus engine is not active in this test host")
+    let second = actionableViews[1]
+    moveFocus(to: second)
+    try XCTSkipUnless(second.isFocused, "Focus engine is not active in this test host")
+    handledURLs = []
 
+    moveFocus(to: first)
+    XCTAssertTrue(first.isFocused)
     waitUntil { abs(first.transform.a - 1.08) < 0.001 }
     XCTAssertEqual(first.transform.a, 1.08, accuracy: 0.001)
     waitUntil { self.handledURLs.contains(URL(string: "tvtest://focus/0")!) }
-    XCTAssertTrue(handledURLs.contains(URL(string: "tvtest://focus/0")!))
+    XCTAssertEqual(handledURLs, [URL(string: "tvtest://focus/0")!])
 
-    let second = actionableViews[1]
-    hostController.preferredFocusTarget = second
-    hostController.setNeedsFocusUpdate()
-    hostController.updateFocusIfNeeded()
-    waitUntil { second.isFocused && first.transform.isIdentity }
+    moveFocus(to: second)
+    waitUntil { first.transform.isIdentity && self.handledURLs.count == 2 }
     XCTAssertTrue(second.isFocused)
     XCTAssertTrue(first.transform.isIdentity)
-    XCTAssertTrue(handledURLs.contains(URL(string: "tvtest://blur/0")!))
+    XCTAssertEqual(
+      handledURLs,
+      [URL(string: "tvtest://focus/0")!, URL(string: "tvtest://blur/0")!]
+    )
   }
 
   func test_focusChange_scalesItem_andPerformsOnFocusAndOnBlurActions() throws {
@@ -128,6 +133,13 @@ final class DivKitTVOSFocusTests: XCTestCase {
     divView.allSubviews
       .filter { String(describing: type(of: $0)) == "DecoratingView" && $0.canBecomeFocused }
       .sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+  }
+
+  private func moveFocus(to view: UIView) {
+    hostController.preferredFocusTarget = view
+    hostController.setNeedsFocusUpdate()
+    hostController.updateFocusIfNeeded()
+    waitUntil { view.isFocused }
   }
 
   private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) {

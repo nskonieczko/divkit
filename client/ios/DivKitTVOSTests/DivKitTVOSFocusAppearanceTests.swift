@@ -14,7 +14,7 @@ final class DivKitTVOSFocusAppearanceTests: XCTestCase {
     super.setUp()
     divView = DivView(divKitComponents: DivKitComponents())
     hostController = TVFocusHostViewController(divView: divView)
-    window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+    window = UIWindow.makeTVTestWindow()
     window.rootViewController = hostController
     window.makeKeyAndVisible()
 
@@ -190,6 +190,29 @@ final class TVFocusHostViewController: UIViewController {
 
   override var preferredFocusEnvironments: [UIFocusEnvironment] {
     preferredFocusTarget.map { [$0] } ?? super.preferredFocusEnvironments
+  }
+}
+
+extension XCTestCase {
+  /// `true` when the tests run inside a host application with a window scene. The focus engine
+  /// and `UIControl` target-action delivery are only available there.
+  var isHostedInApplication: Bool {
+    UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
+  }
+}
+
+extension UIWindow {
+  /// A full HD window. In a host application it joins the active window scene, so the focus
+  /// engine drives it; in the hostless SwiftPM test bundle the focus engine is unavailable.
+  static func makeTVTestWindow() -> UIWindow {
+    let frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    guard let scene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene }).first else {
+      return UIWindow(frame: frame)
+    }
+    let window = UIWindow(windowScene: scene)
+    window.frame = frame
+    return window
   }
 }
 #endif
