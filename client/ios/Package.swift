@@ -131,6 +131,7 @@ let package = Package(
       dependencies: [
         "DivKit",
         "LayoutKit",
+        .product(name: "VGSL", package: vgsl.packageName),
       ],
       path: "DivKitTVOSTests"
     ),

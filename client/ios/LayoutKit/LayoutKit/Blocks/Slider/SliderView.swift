@@ -52,7 +52,10 @@ final class SliderView: BlockView, VisibleBoundsTrackingLeaf {
   init() {
     super.init(frame: .zero)
     recognizer.addTarget(self, action: #selector(handleTap))
-    #if !os(tvOS)
+    #if os(tvOS)
+    // Remote touch surface input is handled by the focus engine, see `shouldUpdateFocus(in:)`.
+    recognizer.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
+    #else
     isExclusiveTouch = true
     #endif
     recognizer.minimumPressDuration = 0
@@ -449,21 +452,120 @@ final class SliderView: BlockView, VisibleBoundsTrackingLeaf {
       assertionFailure("Unknown layoutDirection (UserInterfaceLayoutDirection)")
     }
 
-    thumbView.frame = CGRect(origin: CGPoint(
-      x: thumbProgress * pointWidth
-        + (sliderModel.horizontalInset - thumbModel.size.width) / 2,
-      y: 0
-    ), size: CGSize(
-      width: thumbModel.size.width,
-      height: thumbModel.size.height
-    ))
-    thumbView.frame.center.y = bounds.center.y
+    // `bounds` and `center` instead of `frame`: the thumb is scaled while focused on tvOS.
+    thumbView.bounds = CGRect(origin: .zero, size: thumbModel.size)
+    thumbView.center = CGPoint(
+      x: thumbProgress * pointWidth + sliderModel.horizontalInset / 2,
+      y: bounds.center.y
+    )
   }
 
   private func clampSliderValue(_ value: CGFloat, sliderModel: SliderModel) -> CGFloat {
     clamp(value, min: CGFloat(sliderModel.minValue), max: CGFloat(sliderModel.maxValue))
   }
 }
+
+#if os(tvOS)
+// MARK: - tvOS remote control
+
+extension SliderView {
+  static let focusedThumbScale: CGFloat = 1.3
+
+  override var canBecomeFocused: Bool {
+    sliderModel.isEnabled
+  }
+
+  /// The value change of one remote step, like `keyProgressIncrement` of Android `SeekBar`.
+  var remoteStep: CGFloat {
+    max(sliderModel.stepSize, (CGFloat(sliderModel.valueRange) / 20).rounded())
+  }
+
+  override func didUpdateFocus(
+    in context: UIFocusUpdateContext,
+    with coordinator: UIFocusAnimationCoordinator
+  ) {
+    super.didUpdateFocus(in: context, with: coordinator)
+    if context.nextFocusedView === self {
+      coordinator.addCoordinatedFocusingAnimations({ [weak self] _ in
+        self?.updateThumbFocusAppearance(isFocused: true)
+      }, completion: nil)
+    } else if context.previouslyFocusedView === self {
+      coordinator.addCoordinatedUnfocusingAnimations({ [weak self] _ in
+        self?.updateThumbFocusAppearance(isFocused: false)
+      }, completion: nil)
+    }
+  }
+
+  /// Horizontal swipes on the remote move the thumb instead of the focus.
+  override func shouldUpdateFocus(in context: UIFocusUpdateContext) -> Bool {
+    guard context.previouslyFocusedView === self else {
+      return super.shouldUpdateFocus(in: context)
+    }
+    if context.focusHeading.contains(.left) {
+      step(by: -1)
+      return false
+    }
+    if context.focusHeading.contains(.right) {
+      step(by: 1)
+      return false
+    }
+    return super.shouldUpdateFocus(in: context)
+  }
+
+  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    guard sliderModel.isEnabled, let type = presses.first?.type,
+          [.leftArrow, .rightArrow, .select].contains(type) else {
+      super.pressesBegan(presses, with: event)
+      return
+    }
+    switch type {
+    case .leftArrow: step(by: -1)
+    case .rightArrow: step(by: 1)
+    default: switchActiveThumb()
+    }
+  }
+
+  override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    guard sliderModel.isEnabled, let type = presses.first?.type,
+          [.leftArrow, .rightArrow, .select].contains(type) else {
+      super.pressesEnded(presses, with: event)
+      return
+    }
+  }
+
+  /// Moves the active thumb by `direction` remote steps.
+  func step(by direction: Int) {
+    let isRTL = sliderModel.layoutDirection == .rightToLeft
+    let delta = CGFloat(isRTL ? -direction : direction) * remoteStep
+    let current = activeThumb == .first ? firstThumbProgress : secondThumbProgress
+    let newValue = sliderModel.nearestValue(clampSliderValue(current + delta, sliderModel: sliderModel))
+    guard newValue != current else { return }
+    sliderModel.pressStartActions.perform(sendingFrom: self)
+    thumbAnimator?.stopAnimation(true)
+    animateActiveThumb(to: newValue, from: current)
+    if activeThumb == .first {
+      setFirstThumbProgress(newValue)
+    } else {
+      setSecondThumbProgress(newValue)
+    }
+    sliderModel.pressEndActions.perform(sendingFrom: self)
+  }
+
+  /// Select switches the thumb that the remote moves on a range slider.
+  func switchActiveThumb() {
+    guard sliderModel.secondThumb != nil else { return }
+    updateThumbFocusAppearance(isFocused: false)
+    activeThumb = activeThumb == .first ? .second : .first
+    updateThumbFocusAppearance(isFocused: isFocused)
+  }
+
+  private func updateThumbFocusAppearance(isFocused: Bool) {
+    let thumb = activeThumb == .first ? firstThumb : secondThumb
+    let scale = isFocused ? Self.focusedThumbScale : 1
+    thumb?.transform = CGAffineTransform(scaleX: scale, y: scale)
+  }
+}
+#endif
 
 private func updatedThumbsValue(
   oldValue: CGFloat,
