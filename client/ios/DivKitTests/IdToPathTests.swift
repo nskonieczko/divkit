@@ -244,7 +244,7 @@ struct IdToPathTests {
       )
     )
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     remodelHostAndTooltipThroughProviders(
       components: components,
       cardId: hostViewId.cardId,

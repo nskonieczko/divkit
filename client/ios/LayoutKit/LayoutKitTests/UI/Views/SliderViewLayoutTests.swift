@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CoreGraphics
 @testable import LayoutKit
 import Testing

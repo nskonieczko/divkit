@@ -58,7 +58,7 @@ extension BlockWithFixedWrapContent {
   var debugDescription: String { "" }
 
   static func makeBlockView() -> BlockView {
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     NSObject() as! BlockView
     #else
     NSObject() as BlockView

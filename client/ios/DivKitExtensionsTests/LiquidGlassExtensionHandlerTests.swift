@@ -15,7 +15,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func wrapsBlockIntoLiquidGlassBlock() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let glassBlock = applyExtension(["style": "regular"]) as? LiquidGlassBlock
 
@@ -25,7 +25,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesStyleExpression() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let context = makeContext(["style": .string("clear")])
 
     let glassBlock = applyExtension(["style": "@{style}"], context: context) as? LiquidGlassBlock
@@ -35,7 +35,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesInteractivityAndTintColor() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let glassBlock = applyExtension([
       "style": "clear",
@@ -49,7 +49,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesInteractivityAndTintColorExpressions() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let context = makeContext([
       "is_interactive": .bool(true),
       "tint_color": .color(color("#7FFF0000")),
@@ -92,14 +92,14 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func appliesEffectWhenIsEnabledIsNotSpecified() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     #expect(applyExtension(["style": "regular"]) is LiquidGlassBlock)
   }
 
   @Test
   func resolvesCapsuleCornerStyle() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let glassBlock = applyExtension([
       "style": "regular",
@@ -114,7 +114,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesCapsuleCornerStyleWithoutMaximumRadius() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let glassBlock = applyExtension([
       "style": "regular",
@@ -126,7 +126,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesLegacyMaximumRadiusKey() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let glassBlock = applyExtension([
       "style": "regular",
@@ -141,7 +141,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesCornersCornerStyle() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let context = makeContext(["bottom_right": .integer(4)])
 
     let glassBlock = applyExtension([
@@ -164,7 +164,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesUIStyle() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let glassBlock = applyExtension(["style": "regular", "ui_style": "dark"]) as? LiquidGlassBlock
 
@@ -173,7 +173,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func resolvesUIStyleExpression() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let context = makeContext(["is_dark": .bool(false)])
 
     let glassBlock = applyExtension([
@@ -186,7 +186,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func keepsInheritedUIStyleWithoutValidValue() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let withoutStyle = applyExtension(["style": "regular"]) as? LiquidGlassBlock
     let withUnknownStyle = applyExtension(
@@ -199,7 +199,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func writesResolvedInterfaceStyleIntoVariable() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let variableStorage = DivVariableStorage()
     variableStorage.put(name: "ui_style", value: .string("light"))
     let context = DivBlockModelingContext(variableStorage: variableStorage)
@@ -217,7 +217,7 @@ struct LiquidGlassExtensionHandlerTests {
 
   @Test
   func doesNotMakeUpdaterWithoutVariableName() {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
 
     let glassBlock = applyExtension(["style": "regular"]) as? LiquidGlassBlock
 
@@ -275,7 +275,7 @@ struct LiquidGlassExtensionHandlerTests {
   }
 
   private func expectHandlerRejection(params: [String: Any], message: String) {
-    guard #available(iOS 26, *) else { return }
+    guard #available(iOS 26, tvOS 26, *) else { return }
     let context = DivBlockModelingContext()
 
     let result = applyExtension(params, context: context)

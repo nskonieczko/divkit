@@ -77,7 +77,7 @@ final class TextInputBlockTests: XCTestCase {
   }
 
   func test_maskedInput_keepsTypingOrder_whenKeystrokesOutpaceViewUpdate() {
-    for multiLineMode in [false, true] {
+    for multiLineMode in multiLineModes {
       let input = makeMaskedInput(multiLineMode: multiLineMode)
       input.type("1")
       drainMainQueue()
@@ -94,7 +94,7 @@ final class TextInputBlockTests: XCTestCase {
   }
 
   func test_maskedInput_keepsTypingOrder_whenKeystrokeArrivesDuringViewUpdate() {
-    for multiLineMode in [false, true] {
+    for multiLineMode in multiLineModes {
       let input = makeMaskedInput(multiLineMode: multiLineMode)
       input.type("1")
       drainMainQueue()
@@ -171,7 +171,7 @@ final class TextInputBlockTests: XCTestCase {
   }
 
   func test_maskedInput_collapsesSelection_afterDeletingIt() {
-    for multiLineMode in [false, true] {
+    for multiLineMode in multiLineModes {
       let input = makeMaskedInput(multiLineMode: multiLineMode)
       input.type("123456")
       drainMainQueue()
@@ -200,6 +200,13 @@ final class TextInputBlockTests: XCTestCase {
 
     XCTAssertEqual(input.displayedTextColor, Color.red.systemColor)
   }
+
+  // tvOS has no editable `UITextView`, so multi-line inputs use the single-line field there.
+  #if os(tvOS)
+  private let multiLineModes = [false]
+  #else
+  private let multiLineModes = [false, true]
+  #endif
 
   private func makeMaskedInput(multiLineMode: Bool = false) -> MaskedTextInput {
     let input = MaskedTextInput(multiLineMode: multiLineMode)

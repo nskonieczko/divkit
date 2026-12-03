@@ -6,9 +6,9 @@ import UIKit
 
 final class HapticActionHandler {
   func handle(_ action: DivActionHaptic, context: DivActionHandlingContext) {
-    // tvOS has no haptic feedback generators, so the action is a no-op there.
+    let feedback = action.resolveFeedback(context.expressionResolver)
     #if os(iOS)
-    switch action.resolveFeedback(context.expressionResolver) {
+    switch feedback {
     case .light:
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
     case .medium:
@@ -20,6 +20,10 @@ final class HapticActionHandler {
     case .error:
       UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
+    #else
+    // tvOS has no haptic feedback generators. The feedback is still resolved so that
+    // expression errors are reported the same way as on iOS.
+    _ = feedback
     #endif
   }
 }

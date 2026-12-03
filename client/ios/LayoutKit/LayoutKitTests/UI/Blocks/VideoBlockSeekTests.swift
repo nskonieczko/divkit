@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import CoreMedia
 @testable import LayoutKit
 import UIKit
