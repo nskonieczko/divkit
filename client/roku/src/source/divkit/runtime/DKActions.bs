@@ -149,6 +149,8 @@ sub DKR_Action(c as object, raw as object, source as object)
         converted = DKR_Convert(value.type, value.value, fromUrl)
         if converted.t = "error"
             DKR_Error(c, converted.v)
+        else if c.store.set <> invalid
+            c.store.set(name, value.type, converted.v, lifetime, storageScope)
         else
             c.store.values[storageScope + "/" + name] = { type: value.type, value: converted.v, expires: c.clock + lifetime * 1000 }
         end if

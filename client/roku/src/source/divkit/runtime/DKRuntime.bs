@@ -17,7 +17,15 @@ function DKR_CreateCard(data as object, host = invalid as dynamic) as object
     c.json = DKR_ResolveCardTemplates(data.card, data.templates)
     if not DK_IsArray(c.json.states) or c.json.states.Count() = 0 then throw DKE_Error("Missing card states")
     c.activeState = DK_JsonStringify(c.json.states[0].state_id)
-    c.root = DKR_NewScope(c, c.json, invalid, "")
+    parent = invalid
+    if DK_IsDict(host) and DK_IsDict(host.globals)
+        c.globals = host.globals
+        parent = c.globals
+        c.globals.nextCard++
+        c.globalSubscription = c.globals.nextCard.ToStr()
+        c.globals.cards[c.globalSubscription] = c
+    end if
+    c.root = DKR_NewScope(c, c.json, parent, "")
     DKR_BuildActive(c)
     c.loading = false
     DKR_CheckTriggers(c, true)
@@ -25,6 +33,10 @@ function DKR_CreateCard(data as object, host = invalid as dynamic) as object
 end function
 
 sub DKR_CardDestroy()
+    if m.globals <> invalid
+        m.globals.cards.Delete(m.globalSubscription)
+        m.globals = invalid
+    end if
     for each path in m.scopes.Keys()
         scope = m.scopes[path]
         scope.card = invalid
@@ -73,7 +85,7 @@ function DKR_NewScope(c as object, json as object, parent as dynamic, path as st
         evaluating: DK_Dict(), propertyCache: DK_Dict(), triggers: [], customFunctions: DK_Dict(), store: c.store, active: true,
         getVariable: DKR_ScopeGet
     }
-    if parent <> invalid
+    if parent <> invalid and parent.customFunctions <> invalid
         s.customFunctions.Append(parent.customFunctions)
     end if
     for each fn in DKR_Array(json.functions)
@@ -248,6 +260,28 @@ sub DKR_CardSetVariable(name as string, value as dynamic, path = "" as string)
     DKR_Set(m, DKR_Scope(m, path), name, value, invalid, false)
 end sub
 
+function DKR_LayoutFeedback(c as object, path as string, provider as object, width as double, height as double, scale as double) as boolean
+    before = c.revision
+    if scale <= 0 then throw DKE_Error("Layout scale must be positive")
+    scope = DKR_Scope(c, path)
+    for each axis in ["width", "height"]
+        name = provider[axis + "_variable_name"]
+        if DK_IsString(name)
+            target = DKR_FindVariable(scope, name)
+            if target = invalid
+                DKR_Error(c, "Missing layout variable: " + name)
+            else if target.definitions[name].type <> "integer"
+                DKR_Error(c, "Layout variable must have integer type: " + name)
+            else
+                pixels = width
+                if axis = "height" then pixels = height
+                DKR_Set(c, scope, name, DK_ToLong(Int(pixels / scale + 0.5#)), "integer", false)
+            end if
+        end if
+    end for
+    return c.revision <> before
+end function
+
 sub DKR_Set(c as object, scope as object, name as dynamic, value as dynamic, explicitType as dynamic, fromUrl as boolean)
     if not DK_IsString(name)
         DKR_Error(c, "Incorrect set_variable action")
@@ -286,6 +320,10 @@ sub DKR_Set(c as object, scope as object, name as dynamic, value as dynamic, exp
         if DK_JsonStringify(old) = DK_JsonStringify(result) then return
     end if
     s.vars[name] = result
+    if s.isGlobalController = true
+        DKR_GlobalNotify(s, name)
+        return
+    end if
     c.revision++
     if not c.loading
         DKR_CheckTriggers(c, false)
@@ -596,3 +634,44 @@ function DKR_StoreGet(name as string, t as string, scope as dynamic) as dynamic
     if entry.type <> t then return invalid
     return entry.value
 end function
+
+function DKR_CreatePersistentStore(cardId as string, backend = invalid as dynamic) as object
+    if backend = invalid then backend = CreateObject("roRegistrySection", "DivKit")
+    if backend = invalid then throw DKE_Error("Roku registry is unavailable")
+    return {
+        backend: backend, cardId: cardId, values: DK_Dict(),
+        get: DKR_PersistentGet, set: DKR_PersistentSet, key: DKR_StorageKey,
+        now: function() as double
+            date = CreateObject("roDateTime")
+            return DK_ToDouble(date.AsSeconds()) * 1000# + date.GetMilliseconds()
+        end function
+    }
+end function
+
+function DKR_StorageKey(name as string, scope as dynamic) as string
+    if scope = invalid then scope = "global"
+    if scope = "global" then return DK_JsonStringify(["global", name])
+    if scope = "card" then return DK_JsonStringify(["card", m.cardId, name])
+    throw DKE_Error("Incorrect scope value")
+end function
+
+function DKR_PersistentGet(name as string, valueType as string, scope as dynamic) as dynamic
+    key = m.key(name, scope)
+    if not m.backend.Exists(key) then return invalid
+    entry = DK_JsonParse(m.backend.Read(key))
+    if not DK_IsDict(entry) or not DK_IsNumberType(entry.expires) then throw DKE_Error("Corrupt stored value: " + name)
+    if entry.expires <= m.now()
+        if not m.backend.Delete(key) then throw DKE_Error("Cannot delete expired stored value: " + name)
+        if not m.backend.Flush() then throw DKE_Error("Cannot persist expired stored value deletion: " + name)
+        return invalid
+    end if
+    if entry.type <> valueType then return invalid
+    return entry.value
+end function
+
+sub DKR_PersistentSet(name as string, valueType as string, value as dynamic, lifetime as double, scope as dynamic)
+    key = m.key(name, scope)
+    entry = { type: valueType, value: value, expires: m.now() + lifetime * 1000# }
+    if not m.backend.Write(key, DK_JsonStringify(entry)) then throw DKE_Error("Cannot write stored value: " + name)
+    if not m.backend.Flush() then throw DKE_Error("Cannot persist stored value: " + name)
+end sub

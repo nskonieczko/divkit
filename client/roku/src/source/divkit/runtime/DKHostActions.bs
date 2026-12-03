@@ -1,0 +1,67 @@
+function DKR_PrepareRequest(c as object, action as object, path as string) as object
+    request = { method: "GET", headers: [], body: "" }
+    if action.type = "download"
+        request.url = action.url
+    else if action.type = "submit" and DK_IsDict(action.request)
+        request.url = action.request.url
+        request.method = "POST"
+        if DK_IsString(action.request.method) then request.method = UCase(action.request.method)
+        if DK_IsArray(action.request.headers) then request.headers = DKR_Copy(action.request.headers)
+        scope = c.scopes[action["__target_path"]]
+        if scope = invalid then throw DKE_Error("Submit target is missing")
+        values = DK_Dict()
+        while scope <> invalid
+            for each name in scope.definitions.Keys()
+                if not values.DoesExist(name) then values[name] = DKE_TypedToJson(scope.getVariable(name))
+            end for
+            scope = scope.parent
+        end while
+        if values.Count() > 0
+            if request.method = "GET" or request.method = "HEAD" then throw DKE_Error("Can't send variables using the get/head method.")
+            request.body = DK_JsonStringify(values)
+        end if
+        contentType = false
+        for each header in request.headers
+            if not DK_IsString(header.name) or not DK_IsString(header.value) then throw DKE_Error("Incorrect request header")
+            if LCase(header.name) = "content-type" then contentType = true
+        end for
+        if not contentType then request.headers.Push({ name: "Content-Type", value: "application/json" })
+    else
+        throw DKE_Error("Incorrect network action")
+    end if
+    if not DK_IsString(request.url) then throw DKE_Error("Missing request URL")
+    if not CreateObject("roRegex", "^https?://[^/\s]+", "i").IsMatch(request.url) then throw DKE_Error("Network actions require an HTTP(S) URL")
+    methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+    allowed = false
+    for each method in methods
+        if request.method = method then allowed = true
+    end for
+    if not allowed then throw DKE_Error("Incorrect request method")
+    return request
+end function
+
+function DKR_CompleteRequest(c as object, action as object, path as string, response as object) as boolean
+    scope = c.scopes[path]
+    if scope = invalid or not scope.active
+        DKR_Error(c, "Network action source scope is no longer active")
+        return false
+    end if
+    success = false
+    try
+        if DK_IsString(response.error) and response.error <> "" then throw DKE_Error(response.error)
+        if not DK_IsNumberType(response.status) then throw DKE_Error("Missing HTTP response status")
+        if response.status < 200 or response.status >= 300 then throw DKE_Error("HTTP " + response.status.ToStr())
+        success = true
+        if action.type = "download"
+            patch = DK_JsonParse(response.body)
+            success = c.applyPatch(patch)
+        end if
+    catch e
+        DKR_Error(c, DKE_ErrMessage(e))
+        success = false
+    end try
+    callbacks = action.on_fail_actions
+    if success then callbacks = action.on_success_actions
+    DKR_Actions(c, callbacks, scope)
+    return success
+end function
