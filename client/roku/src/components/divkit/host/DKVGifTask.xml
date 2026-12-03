@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="DKVGifTask" extends="Task">
+    <interface>
+        <field id="url" type="string" />
+        <field id="limits" type="assocarray" />
+        <field id="cancelled" type="boolean" value="false" />
+        <field id="result" type="assocarray" alwaysNotify="true" />
+    </interface>
+    <script type="text/brightscript" uri="../render/DKVGifDecoder.bs" />
+    <script type="text/brightscript" uri="DKVGifTask.bs" />
+</component>

@@ -243,7 +243,7 @@ namespace tests
             m.assertFalse(infinite.finished)
         end function
 
-        @it("reports raw GIF support honestly instead of sending GIF bytes to Poster")
+        @it("does not decode raw GIFs or emit failures while image loading is disabled")
         function _()
             m.r.host = { events: [], onViewEvent: DKTM_ViewEvent }
             div = { type: "gif", gif_url: "pkg:/unsupported.gif", width: { type: "fixed", value: 20 }, height: { type: "fixed", value: 20 } }
@@ -251,10 +251,10 @@ namespace tests
             ext = m.r.nodes["0"].ext
             m.assertInvalid(ext.poster)
             m.assertFalse(ext.loaded)
-            m.assertEqual(m.r.host.events[0].name, "image_failed")
-            m.assertEqual(m.r.host.events[0].data.reason, "gif_requires_decoded_frames")
+            m.assertInvalid(ext.gifTask)
+            m.assertEqual(m.r.host.events.Count(), 0)
             DKV_Render(m.r, div)
-            m.assertEqual(m.r.host.events.Count(), 1)
+            m.assertEqual(m.r.host.events.Count(), 0)
         end function
 
         @it("uses real Poster frame visibility and a one shot Timer for each duration")

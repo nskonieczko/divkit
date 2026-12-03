@@ -1,0 +1,375 @@
+' GIF87a/89a decoding is deliberately independent of SceneGraph and renderer state.
+' A sink writes each composited canvas immediately, avoiding retention of every
+' decoded frame in the loader Task. Without a sink, frames retain RGBA byte arrays.
+function DKVG_Decode(bytes as object, limits = invalid as dynamic, sink = invalid as dynamic) as object
+    result = { ok: false, error: "", frames: [], width: 0, height: 0, loopCount: 1 }
+    try
+        maxInput = DKVG_Limit(limits, "maxInputBytes", 16777216)
+        if bytes.Count() > maxInput then throw "gif_input_limit"
+        s = { bytes: bytes, offset: 0 }
+        header = DKVG_ReadBytes(s, 6).ToAsciiString()
+        if header <> "GIF87a" and header <> "GIF89a" then throw "invalid_gif_header"
+        width = DKVG_ReadU16(s)
+        height = DKVG_ReadU16(s)
+        pixels& = width * 1& * height
+        maxPixels = DKVG_Limit(limits, "maxPixels", 1048576)
+        if width = 0 or height = 0 or pixels& > maxPixels then throw "gif_canvas_limit"
+        flags = DKVG_ReadByte(s)
+        backgroundIndex = DKVG_ReadByte(s)
+        DKVG_ReadByte(s) ' Pixel aspect ratio; like native image renderers, use square display pixels.
+        palette = []
+        if (flags and 128) <> 0 then palette = DKVG_ReadPalette(s, 2 ^ ((flags and 7) + 1))
+        background = [0, 0, 0, 0]
+        if backgroundIndex < palette.Count()
+            color = palette[backgroundIndex]
+            background = [color[0], color[1], color[2], 255]
+        end if
+        canvas = CreateObject("roByteArray")
+        canvas.SetResize(pixels& * 4, true)
+        result.width = width
+        result.height = height
+        gce = DKVG_Control()
+        previous = invalid
+        decodedBytes& = 0
+        trailer = false
+        while s.offset < bytes.Count()
+            tag = DKVG_ReadByte(s)
+            if tag = &h3B
+                trailer = true
+                exit while
+            else if tag = &h21
+                label = DKVG_ReadByte(s)
+                if label = &hF9
+                    if DKVG_ReadByte(s) <> 4 then throw "invalid_gif_control"
+                    control = DKVG_ReadByte(s)
+                    gce = { disposal: (control \ 4) and 7, delay: DKVG_ReadU16(s) * 10, transparent: -1 }
+                    transparentIndex = DKVG_ReadByte(s)
+                    if (control and 1) <> 0 then gce.transparent = transparentIndex
+                    if DKVG_ReadByte(s) <> 0 then throw "invalid_gif_control"
+                    if gce.disposal > 3 then throw "unsupported_gif_disposal"
+                else if label = &hFF
+                    app = DKVG_ReadBytes(s, DKVG_ReadByte(s)).ToAsciiString()
+                    data = DKVG_ReadBlocks(s)
+                    if app = "NETSCAPE2.0" or app = "ANIMEXTS1.0"
+                        if data.Count() < 3 then throw "invalid_gif_loop_extension"
+                        if data[0] = 1
+                            repeats = data[1] + data[2] * 256
+                            result.loopCount = 0
+                            if repeats > 0 then result.loopCount = repeats + 1
+                        end if
+                    end if
+                else
+                    DKVG_ReadBlocks(s)
+                    ' A plain-text extension consumes the preceding graphic control.
+                    if label = 1 then gce = DKVG_Control()
+                end if
+            else if tag = &h2C
+                if result.frames.Count() >= DKVG_Limit(limits, "maxFrames", 300) then throw "gif_frame_limit"
+                decodedBytes& = decodedBytes& + pixels& * 4
+                if decodedBytes& > DKVG_Limit(limits, "maxDecodedBytes", 67108864) then throw "gif_decoded_limit"
+                rect = { x: DKVG_ReadU16(s), y: DKVG_ReadU16(s), w: DKVG_ReadU16(s), h: DKVG_ReadU16(s) }
+                framePixels& = rect.w * 1& * rect.h
+                if framePixels& = 0 or framePixels& > maxPixels then throw "gif_frame_size_limit"
+                imageFlags = DKVG_ReadByte(s)
+                framePalette = palette
+                if (imageFlags and 128) <> 0 then framePalette = DKVG_ReadPalette(s, 2 ^ ((imageFlags and 7) + 1))
+                if framePalette.Count() = 0 then throw "missing_gif_palette"
+                minimum = DKVG_ReadByte(s)
+                compressed = DKVG_ReadBlocks(s)
+                indexes = DKVG_Lzw(compressed, minimum, framePixels&)
+                if previous = invalid
+                    clear = background
+                    if gce.transparent >= 0 then clear = [0, 0, 0, 0]
+                    DKVG_ClearCanvas(canvas, width, height, { x: 0, y: 0, w: width, h: height }, clear)
+                else if previous.disposal = 2
+                    DKVG_ClearCanvas(canvas, width, height, previous.rect, previous.clear)
+                else if previous.disposal = 3
+                    canvas = previous.saved
+                end if
+                saved = invalid
+                if gce.disposal = 3 then saved = DKVG_CopyBytes(canvas)
+                rows = DKVG_Rows(rect.h, (imageFlags and 64) <> 0)
+                position = 0
+                for each row in rows
+                    y = rect.y + row
+                    for x = rect.x to rect.x + rect.w - 1
+                        index = indexes[position]
+                        position = position + 1
+                        if index <> gce.transparent
+                            if index >= framePalette.Count() then throw "invalid_gif_color_index"
+                            if x < width and y < height
+                                color = framePalette[index]
+                                offset = (y * width + x) * 4
+                                canvas[offset] = color[0]
+                                canvas[offset + 1] = color[1]
+                                canvas[offset + 2] = color[2]
+                                canvas[offset + 3] = 255
+                            end if
+                        end if
+                    end for
+                end for
+                duration = gce.delay
+                if duration = 0 then duration = 100
+                frame = { duration: duration }
+                if sink <> invalid
+                    frame.uri = sink.writeFrame(canvas, width, height, result.frames.Count())
+                else
+                    frame.pixels = DKVG_CopyBytes(canvas)
+                end if
+                result.frames.Push(frame)
+                clear = background
+                if gce.transparent >= 0 then clear = [0, 0, 0, 0]
+                previous = { rect: rect, disposal: gce.disposal, saved: saved, clear: clear }
+                gce = DKVG_Control()
+            else
+                throw "invalid_gif_block"
+            end if
+        end while
+        if not trailer then throw "truncated_gif"
+        if result.frames.Count() = 0 then throw "empty_gif"
+        result.ok = true
+    catch e
+        result.frames = []
+        result.error = "gif_decode_failed"
+        if type(e) = "roAssociativeArray" and type(e.message) = "String" then result.error = e.message
+    end try
+    return result
+end function
+
+function DKVG_Limit(limits as dynamic, key as string, fallback as integer) as integer
+    if type(limits) <> "roAssociativeArray" then return fallback
+    value = limits[key]
+    kind = type(value)
+    if kind <> "Integer" and kind <> "roInt" and kind <> "roInteger" and kind <> "LongInteger" and kind <> "roLongInteger" and kind <> "Double" and kind <> "roDouble" and kind <> "Float" and kind <> "roFloat" then return fallback
+    if value < 1 or value > 2147483647 then return fallback
+    return Int(value)
+end function
+
+function DKVG_Control() as object
+    return { disposal: 0, delay: 0, transparent: -1 }
+end function
+
+function DKVG_ReadByte(s as object) as integer
+    if s.offset >= s.bytes.Count() then throw "truncated_gif"
+    value = s.bytes[s.offset]
+    s.offset = s.offset + 1
+    return value
+end function
+
+function DKVG_ReadU16(s as object) as integer
+    low = DKVG_ReadByte(s)
+    return low + DKVG_ReadByte(s) * 256
+end function
+
+function DKVG_ReadBytes(s as object, length as integer) as object
+    if length < 0 or s.offset + length > s.bytes.Count() then throw "truncated_gif"
+    bytes = CreateObject("roByteArray")
+    for i = 1 to length
+        bytes.Push(DKVG_ReadByte(s))
+    end for
+    return bytes
+end function
+
+function DKVG_ReadBlocks(s as object) as object
+    bytes = CreateObject("roByteArray")
+    length = DKVG_ReadByte(s)
+    while length > 0
+        if s.offset + length > s.bytes.Count() then throw "truncated_gif"
+        for i = 1 to length
+            bytes.Push(DKVG_ReadByte(s))
+        end for
+        length = DKVG_ReadByte(s)
+    end while
+    return bytes
+end function
+
+function DKVG_ReadPalette(s as object, count as integer) as object
+    palette = []
+    for i = 1 to count
+        palette.Push([DKVG_ReadByte(s), DKVG_ReadByte(s), DKVG_ReadByte(s)])
+    end for
+    return palette
+end function
+
+function DKVG_CopyBytes(bytes as object) as object
+    copy = CreateObject("roByteArray")
+    copy.Append(bytes)
+    return copy
+end function
+
+sub DKVG_ClearCanvas(canvas as object, width as integer, height as integer, rect as object, color as object)
+    right = rect.x + rect.w
+    bottom = rect.y + rect.h
+    if right > width then right = width
+    if bottom > height then bottom = height
+    for y = rect.y to bottom - 1
+        for x = rect.x to right - 1
+            offset = (y * width + x) * 4
+            for c = 0 to 3
+                canvas[offset + c] = color[c]
+            end for
+        end for
+    end for
+end sub
+
+function DKVG_Rows(height as integer, interlaced as boolean) as object
+    rows = []
+    if not interlaced
+        for y = 0 to height - 1
+            rows.Push(y)
+        end for
+    else
+        starts = [0, 4, 2, 1]
+        steps = [8, 8, 4, 2]
+        for pass = 0 to 3
+            for y = starts[pass] to height - 1 step steps[pass]
+                rows.Push(y)
+            end for
+        end for
+    end if
+    return rows
+end function
+
+function DKVG_ReadCode(bits as object, size as integer) as integer
+    while bits.count < size
+        if bits.offset >= bits.bytes.Count() then throw "truncated_gif_lzw"
+        bits.value = bits.value + bits.bytes[bits.offset] * Int(2 ^ bits.count)
+        bits.offset = bits.offset + 1
+        bits.count = bits.count + 8
+    end while
+    divisor = Int(2 ^ size)
+    code = bits.value mod divisor
+    bits.value = bits.value \ divisor
+    bits.count = bits.count - size
+    return code
+end function
+
+function DKVG_Lzw(bytes as object, minimum as integer, expected as integer) as object
+    if minimum < 2 or minimum > 8 then throw "invalid_gif_lzw_size"
+    clear = Int(2 ^ minimum)
+    stopCode = clear + 1
+    nextCode = stopCode + 1
+    size = minimum + 1
+    prefixes = []
+    suffixes = []
+    for i = 0 to 4095
+        prefixes.Push(-1)
+        suffixes.Push(i mod clear)
+    end for
+    bits = { bytes: bytes, offset: 0, value: 0, count: 0 }
+    output = CreateObject("roByteArray")
+    output.SetResize(expected, false)
+    written = 0
+    oldCode = -1
+    first = 0
+    while true
+        code = DKVG_ReadCode(bits, size)
+        if code = clear
+            nextCode = stopCode + 1
+            size = minimum + 1
+            oldCode = -1
+        else if code = stopCode
+            if written <> expected then throw "invalid_gif_pixel_count"
+            return output
+        else
+            if code > nextCode or code >= 4096 then throw "invalid_gif_lzw_code"
+            current = code
+            stack = []
+            if current = nextCode
+                if oldCode < 0 then throw "invalid_gif_lzw_code"
+                stack.Push(first)
+                current = oldCode
+            end if
+            while current >= clear
+                if current >= nextCode or prefixes[current] < 0 or stack.Count() >= 4096 then throw "invalid_gif_lzw_code"
+                stack.Push(suffixes[current])
+                current = prefixes[current]
+            end while
+            first = current
+            stack.Push(first)
+            for i = stack.Count() - 1 to 0 step -1
+                if written >= expected then throw "invalid_gif_pixel_count"
+                output[written] = stack[i]
+                written = written + 1
+            end for
+            if oldCode >= 0 and nextCode < 4096
+                prefixes[nextCode] = oldCode
+                suffixes[nextCode] = first
+                nextCode = nextCode + 1
+                if nextCode = 2 ^ size and size < 12 then size = size + 1
+            end if
+            oldCode = code
+        end if
+    end while
+end function
+
+' PNG uses RGBA scanlines and zlib stored blocks: no bitmap/native GIF APIs,
+' platform-dependent image encoders, or third-party decoder are required.
+function DKVG_Png(canvas as object, width as integer, height as integer) as object
+    if width <= 0 or height <= 0 or canvas.Count() <> width * height * 4 then throw "invalid_png_canvas"
+    png = CreateObject("roByteArray")
+    png.FromHexString("89504E470D0A1A0A")
+    header = CreateObject("roByteArray")
+    DKVG_WriteU32(header, width)
+    DKVG_WriteU32(header, height)
+    for each value in [8, 6, 0, 0, 0]
+        header.Push(value)
+    end for
+    DKVG_PngChunk(png, "IHDR", header)
+    scanlines = CreateObject("roByteArray")
+    rowSize = width * 4
+    for y = 0 to height - 1
+        scanlines.Push(0)
+        offset = y * rowSize
+        for x = 0 to rowSize - 1
+            scanlines.Push(canvas[offset + x])
+        end for
+    end for
+    zlib = CreateObject("roByteArray")
+    zlib.Push(&h78)
+    zlib.Push(&h01)
+    offset = 0
+    while offset < scanlines.Count()
+        count = scanlines.Count() - offset
+        if count > 65535 then count = 65535
+        finalBlock = 0
+        if offset + count = scanlines.Count() then finalBlock = 1
+        zlib.Push(finalBlock)
+        zlib.Push(count mod 256)
+        zlib.Push(count \ 256)
+        inverse = 65535 - count
+        zlib.Push(inverse mod 256)
+        zlib.Push(inverse \ 256)
+        for i = offset to offset + count - 1
+            zlib.Push(scanlines[i])
+        end for
+        offset = offset + count
+    end while
+    a& = 1
+    b& = 0
+    for each value in scanlines
+        a& = (a& + value) mod 65521
+        b& = (b& + a&) mod 65521
+    end for
+    DKVG_WriteU32(zlib, b& * 65536& + a&)
+    DKVG_PngChunk(png, "IDAT", zlib)
+    DKVG_PngChunk(png, "IEND", CreateObject("roByteArray"))
+    return png
+end function
+
+sub DKVG_WriteU32(bytes as object, value as dynamic)
+    unsigned& = value
+    if unsigned& < 0 then unsigned& = unsigned& + 4294967296&
+    for each divisor& in [16777216&, 65536&, 256&, 1&]
+        bytes.Push((unsigned& \ divisor&) mod 256)
+    end for
+end sub
+
+sub DKVG_PngChunk(png as object, name as string, data as object)
+    DKVG_WriteU32(png, data.Count())
+    chunk = CreateObject("roByteArray")
+    chunk.FromAsciiString(name)
+    chunk.Append(data)
+    png.Append(chunk)
+    DKVG_WriteU32(png, chunk.GetCRC32())
+end sub

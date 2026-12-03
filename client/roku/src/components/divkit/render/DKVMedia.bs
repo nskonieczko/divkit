@@ -54,8 +54,8 @@ sub DKV_UpdateImage(r as object, rec as object)
     if ext.loaded then DKV_PlaceImage(r, rec)
 end sub
 
-' Poster supports JPEG/PNG/WebP, not GIF. Hosts may predecode/composite a GIF
-' off the render thread and provide full-canvas frames through options.gifFrames:
+' Poster supports JPEG/PNG/WebP, not GIF. DKVGifTask decodes raw GIFs off the
+' render thread; hosts may instead provide full-canvas frames through options.gifFrames:
 ' { "<gif_url>": { frames: [{ uri: "pkg:/frames/0.png", duration: 100 }], loopCount: 0 } }.
 ' duration is milliseconds; loopCount is total plays (0 = infinite).
 function DKV_GifSequence(manifest as dynamic) as dynamic
@@ -94,7 +94,31 @@ function DKV_GifAdvance(sequence as object) as boolean
 end function
 
 sub DKV_StopGif(rec as object)
+    DKV_PauseGif(rec)
+    task = rec.ext.gifTask
+    if task <> invalid
+        task.cancelled = true
+        task.unobserveField("result")
+        DKV_DeleteGifAssets(task.result)
+        if task.getParent() <> invalid then task.getParent().removeChild(task)
+        rec.ext.gifTask = invalid
+    end if
+    DKV_DeleteGifAssets(rec.ext.gifAssets)
+    rec.ext.gifAssets = invalid
+end sub
+
+sub DKV_PauseGif(rec as object)
     if rec.ext.gifTimer <> invalid then rec.ext.gifTimer.control = "stop"
+end sub
+
+sub DKV_DeleteGifAssets(assets as dynamic)
+    if not DKL_IsAA(assets) then return
+    fs = CreateObject("roFileSystem")
+    for each file in DKL_Arr(DKL_Get(assets, "files"))
+        fs.Delete(file)
+    end for
+    directory = DKL_Get(assets, "directory")
+    if DKL_IsString(directory) and directory <> "" then fs.Delete(directory)
 end sub
 
 sub DKV_UpdateGif(r as object, rec as object)
@@ -113,6 +137,7 @@ sub DKV_UpdateGif(r as object, rec as object)
         ext.bitmap = invalid
         ext.poster = invalid
         ext.gifTimer = invalid
+        ext.gifTask = invalid
         ext.gifPosters = []
         ext.gifReady = []
         ext.gif = DKV_GifSequence(manifest)
@@ -126,23 +151,23 @@ sub DKV_UpdateGif(r as object, rec as object)
             layer.appendChild(ext.preview)
         end if
         if ext.gif = invalid
-            ext.gifFailed = true
-            if url <> "" then DKV_ViewEvent(r, "image_failed", rec.path, { url: url, reason: "gif_requires_decoded_frames" })
+            if manifest <> invalid
+                ext.gifFailed = true
+                DKV_ViewEvent(r, "image_failed", rec.path, { url: url, reason: "invalid_gif_frames" })
+            end if
         else
-            for i = 0 to ext.gif.frames.Count() - 1
-                p = DKV_NewNode("Poster", { id: rec.uid + "_gif_" + i.ToStr(), visible: false, loadDisplayMode: "scaleToFill" })
-                ext.gifPosters.Push(p)
-                ext.gifReady.Push(false)
-                layer.appendChild(p)
-                if r.options.loadImages
-                    p.observeField("loadStatus", "DKV_OnGifPosterStatus")
-                    p.uri = ext.gif.frames[i].uri
-                end if
-            end for
-            ext.gifTimer = DKV_NewNode("Timer", { id: rec.uid + "_gif_timer", repeat: false })
-            ext.gifTimer.observeField("fire", "DKV_OnGifTimer")
-            layer.appendChild(ext.gifTimer)
+            DKV_InstallGifFrames(r, rec, ext.gif)
         end if
+    end if
+    if ext.gif = invalid and ext.gifTask = invalid and not ext.gifFailed and url <> "" and r.options.loadImages then DKV_StartGifDecode(r, rec)
+    if r.options.loadImages
+        for i = 0 to ext.gifPosters.Count() - 1
+            p = ext.gifPosters[i]
+            if p.uri = ""
+                p.observeField("loadStatus", "DKV_OnGifPosterStatus")
+                p.uri = ext.gif.frames[i].uri
+            end if
+        end for
     end if
     DKV_ClearGroup(ext.placeholder)
     if not ext.loaded
@@ -156,10 +181,90 @@ sub DKV_UpdateGif(r as object, rec as object)
     end if
     if ext.loaded then DKV_PlaceGifFrame(r, rec)
     if r.options.disableMedia or not r.options.animations
-        DKV_StopGif(rec)
+        DKV_PauseGif(rec)
     else if ext.loaded and ext.gifTimer <> invalid and not ext.gif.finished
         if ext.gifTimer.control <> "start" then DKV_ScheduleGifFrame(r, rec)
     end if
+end sub
+
+sub DKV_InstallGifFrames(r as object, rec as object, sequence as object)
+    ext = rec.ext
+    ext.gif = sequence
+    layer = DKV_TypeLayer(rec)
+    for i = 0 to sequence.frames.Count() - 1
+        p = DKV_NewNode("Poster", { id: rec.uid + "_gif_" + i.ToStr(), visible: false, loadDisplayMode: "scaleToFill" })
+        ext.gifPosters.Push(p)
+        ext.gifReady.Push(false)
+        layer.appendChild(p)
+    end for
+    ext.gifTimer = DKV_NewNode("Timer", { id: rec.uid + "_gif_timer", repeat: false })
+    ext.gifTimer.observeField("fire", "DKV_OnGifTimer")
+    layer.appendChild(ext.gifTimer)
+    ' Cached images may report ready synchronously, so establish the complete
+    ' readiness barrier and timer before starting any frame loads.
+    if r.options.loadImages
+        for i = 0 to ext.gifPosters.Count() - 1
+            p = ext.gifPosters[i]
+            p.observeField("loadStatus", "DKV_OnGifPosterStatus")
+            p.uri = sequence.frames[i].uri
+        end for
+    end if
+end sub
+
+sub DKV_StartGifDecode(r as object, rec as object)
+    task = CreateObject("roSGNode", "DKVGifTask")
+    if task = invalid
+        rec.ext.gifFailed = true
+        DKV_ViewEvent(r, "image_failed", rec.path, { url: rec.ext.url, reason: "gif_task_unavailable" })
+        return
+    end if
+    task.id = rec.uid + "_gif_task"
+    task.url = rec.ext.url
+    task.limits = DKL_Get(r.options, "gifLimits", {})
+    task.observeField("result", "DKV_OnGifDecoded")
+    rec.ext.gifTask = task
+    DKV_TypeLayer(rec).appendChild(task)
+    task.control = "RUN"
+end sub
+
+sub DKV_OnGifDecoded(event as object)
+    task = event.getRoSGNode()
+    result = event.getData()
+    r = m.dkv
+    if r = invalid
+        DKV_DeleteGifAssets(result)
+        return
+    end if
+    rec = DKV_RecordFromNode(r, task, "_gif_task")
+    if rec = invalid
+        DKV_DeleteGifAssets(result)
+        return
+    end if
+    if rec.ext.gifTask = invalid
+        DKV_DeleteGifAssets(result)
+        return
+    end if
+    if not rec.ext.gifTask.isSameNode(task)
+        DKV_DeleteGifAssets(result)
+        return
+    end if
+    task.unobserveField("result")
+    if task.getParent() <> invalid then task.getParent().removeChild(task)
+    rec.ext.gifTask = invalid
+    if not DKL_BoolField(result, "ok", false)
+        rec.ext.gifFailed = true
+        DKV_ViewEvent(r, "image_failed", rec.path, { url: rec.ext.url, reason: DKL_Get(result, "error", "gif_decode_failed") })
+        return
+    end if
+    sequence = DKV_GifSequence(DKL_Get(result, "manifest"))
+    if sequence = invalid
+        DKV_DeleteGifAssets(result)
+        rec.ext.gifFailed = true
+        DKV_ViewEvent(r, "image_failed", rec.path, { url: rec.ext.url, reason: "invalid_decoded_gif_frames" })
+        return
+    end if
+    rec.ext.gifAssets = result
+    DKV_InstallGifFrames(r, rec, sequence)
 end sub
 
 sub DKV_OnGifPosterStatus(event as object)
@@ -177,7 +282,7 @@ sub DKV_OnGifPosterStatus(event as object)
     if ext.gifPosters[index].isSameNode(p) = false then return
     if event.getData() = "failed"
         ext.gifFailed = true
-        DKV_StopGif(rec)
+        DKV_PauseGif(rec)
         DKV_ViewEvent(r, "image_failed", rec.path, { url: ext.url, frame: index, reason: "gif_frame_failed" })
         return
     end if
