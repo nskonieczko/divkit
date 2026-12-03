@@ -320,7 +320,12 @@ namespace tests
             original = rec.ext.video
             m.assertTrue(original.width = 200 and original.height = 100)
             m.assertTrue(original.translation[0] = -50)
-            m.assertTrue(rec.ext.layer.clippingRect[2] = 100 and rec.ext.layer.clippingRect[3] = 100)
+            clip = rec.ext.layer.clippingRect
+            if DKL_IsAA(clip)
+                m.assertTrue(clip.width = 100 and clip.height = 100)
+            else
+                m.assertTrue(clip[2] = 100 and clip[3] = 100)
+            end if
             source.resolution.width = 400
             DKV_Render(m.r, div)
             m.assertTrue(rec.ext.video.isSameNode(original))
