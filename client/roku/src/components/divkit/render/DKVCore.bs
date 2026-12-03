@@ -70,8 +70,15 @@ end function
 
 ' Removes every node created by the renderer.
 sub DKV_Destroy(r as object)
-    for each p in r.nodes
-        DKV_StopRecordMedia(r.nodes[p])
+    DKV_CloseDialog(r)
+    for each key in r.anims.Keys()
+        DKV_StopAnim(r, key)
+    end for
+    for each key in r.tooltips.Keys()
+        if r.tooltips[key].timer <> invalid then r.tooltips[key].timer.control = "stop"
+    end for
+    for each p in r.nodes.Keys()
+        DKV_DestroyRecord(r, r.nodes[p])
     end for
     for each k in ["visTimer", "relayoutTimer", "longPressTimer", "tapTimer"]
         if r[k] <> invalid then r[k].control = "stop"
@@ -172,6 +179,7 @@ function DKV_SyncNode(r as object, ln as object, parentKids as object, parentPat
     DKV_ApplyBase(r, rec)
     DKV_ApplyDecorations(r, rec)
     DKV_UpdateContent(r, rec, pass)
+    DKV_SyncExtensions(r, rec)
 
     if r.options.animations and r.renderCount > 1
         if isNew
@@ -217,11 +225,33 @@ function DKV_NewRecord(r as object, ln as object) as object
 end function
 
 sub DKV_DestroyRecord(r as object, rec as object)
+    DKV_DetachExtensions(r, rec)
     DKV_StopRecordMedia(rec)
     g = rec.group
     if g <> invalid and g.getParent() <> invalid then g.getParent().removeChild(g)
     r.uids.Delete(rec.uid)
     if r.nodes[rec.path] <> invalid and r.nodes[rec.path].uid = rec.uid then r.nodes.Delete(rec.path)
+end sub
+
+sub DKV_SyncExtensions(r as object, rec as object)
+    signature = FormatJson(DKL_Get(rec.div, "extensions", []))
+    if rec.extensionSignature = signature then return
+    DKV_DetachExtensions(r, rec)
+    rec.extensionSignature = signature
+    rec.extensionBindings = []
+    for each extension in DKL_Arr(DKL_Get(rec.div, "extensions"))
+        if DKL_BoolField(extension, "is_enabled", true)
+            rec.extensionBindings.Push(extension)
+            if r.host <> invalid and DKV_HasFn(r.host, "onExtension") then r.host.onExtension("attach", extension, rec.group, rec.div, rec.path)
+        end if
+    end for
+end sub
+
+sub DKV_DetachExtensions(r as object, rec as object)
+    for each extension in DKL_Arr(DKL_Get(rec, "extensionBindings"))
+        if r.host <> invalid and DKV_HasFn(r.host, "onExtension") then r.host.onExtension("detach", extension, rec.group, rec.div, rec.path)
+    end for
+    rec.extensionBindings = []
 end sub
 
 sub DKV_StopRecordMedia(rec as object)
@@ -404,10 +434,12 @@ sub DKV_FireActions(r as object, actions as dynamic, path as string, kind as str
     DKV_Emit(r, { type: "actions", actions: actions, path: path, kind: kind })
 end sub
 
-sub DKV_SetVariable(r as object, name as dynamic, value as dynamic)
+sub DKV_SetVariable(r as object, name as dynamic, value as dynamic, path = "" as string)
     if not DKL_IsString(name) or name = "" then return
     r.variables[name] = value
-    if r.host <> invalid and DKV_HasFn(r.host, "setVariable")
+    if r.host <> invalid and DKV_HasFn(r.host, "setScopedVariable")
+        r.host.setScopedVariable(name, value, path)
+    else if r.host <> invalid and DKV_HasFn(r.host, "setVariable")
         r.host.setVariable(name, value)
     else
         DKV_RequestRelayout(r)
@@ -415,10 +447,14 @@ sub DKV_SetVariable(r as object, name as dynamic, value as dynamic)
     DKV_Emit(r, { type: "variable", name: name, value: value })
 end sub
 
-function DKV_GetVariable(r as object, name as dynamic, def = invalid as dynamic) as dynamic
+function DKV_GetVariable(r as object, name as dynamic, def = invalid as dynamic, path = "" as string) as dynamic
     if not DKL_IsString(name) or name = "" then return def
     v = invalid
-    if r.host <> invalid and DKV_HasFn(r.host, "getVariable") then v = r.host.getVariable(name)
+    if r.host <> invalid and DKV_HasFn(r.host, "getScopedVariable")
+        v = r.host.getScopedVariable(name, path)
+    else if r.host <> invalid and DKV_HasFn(r.host, "getVariable")
+        v = r.host.getVariable(name)
+    end if
     if v = invalid then v = r.variables[name]
     if v = invalid then return def
     return v

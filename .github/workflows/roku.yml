@@ -1,0 +1,37 @@
+name: Roku client
+
+on:
+  pull_request:
+    paths:
+      - client/roku/**
+      - test_data/**
+      - .github/workflows/roku.yml
+  push:
+    paths:
+      - client/roku/**
+      - test_data/**
+      - .github/workflows/roku.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client/roku
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/roku/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: divkit-roku
+          path: client/roku/out/divkit-roku.zip

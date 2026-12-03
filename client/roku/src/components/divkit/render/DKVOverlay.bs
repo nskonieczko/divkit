@@ -4,10 +4,10 @@
 ' ---------------------------------------------------------------------------------------------
 ' Tooltips
 
-function DKV_FindTooltipSpec(r as object, id as string) as dynamic
+function DKV_FindTooltipSpec(r as object, id as string, anchorPath = "" as string) as dynamic
     for each p in r.nodes
         rec = r.nodes[p]
-        if not rec.removing
+        if not rec.removing and (anchorPath = "" or rec.path = anchorPath)
             for each t in DKL_Arr(DKL_Get(rec.div, "tooltips"))
                 if DKL_Get(t, "id") = id then return { spec: t, anchorPath: rec.path }
             end for
@@ -16,7 +16,7 @@ function DKV_FindTooltipSpec(r as object, id as string) as dynamic
     return invalid
 end function
 
-function DKV_ShowTooltip(r as object, id as dynamic, multiple = false as boolean) as boolean
+function DKV_ShowTooltip(r as object, id as dynamic, multiple = false as boolean, anchorPath = "" as string) as boolean
     if not DKL_IsString(id) then return false
     if r.tooltips[id] <> invalid then return true
     if not multiple and r.tooltipOrder <> invalid and r.tooltipOrder.Count() > 0
@@ -25,7 +25,7 @@ function DKV_ShowTooltip(r as object, id as dynamic, multiple = false as boolean
             DKV_HideTooltip(r, other)
         end for
     end if
-    found = DKV_FindTooltipSpec(r, id)
+    found = DKV_FindTooltipSpec(r, id, anchorPath)
     if found = invalid or not DKL_IsAA(DKL_Get(found.spec, "div")) then return false
     spec = found.spec
     mode = DKL_StrField(DKL_Get(spec, "mode"), "type", "modal")
@@ -163,7 +163,7 @@ sub DKV_RefreshTooltips(r as object)
     for each id in DKL_ArraySlice(r.tooltipOrder, 0, r.tooltipOrder.Count())
         tt = r.tooltips[id]
         if tt <> invalid
-            found = DKV_FindTooltipSpec(r, id)
+            found = DKV_FindTooltipSpec(r, id, tt.anchorPath)
             if found = invalid
                 DKV_HideTooltip(r, id)
             else
@@ -422,13 +422,18 @@ function DKV_ViewAction(r as object, name as string, args = invalid as dynamic) 
         DKV_ClearFocus(r)
         return true
     else if name = "show_tooltip"
-        return DKV_ShowTooltip(r, DKL_Get(args, "id"), DKL_BoolField(args, "multiple", false))
+        return DKV_ShowTooltip(r, DKL_Get(args, "id"), DKL_BoolField(args, "multiple", false), DKL_StrField(args, "__target_path"))
     else if name = "hide_tooltip"
         if r.tooltips[DKL_StrField(args, "id", "")] = invalid then return false
         DKV_HideTooltip(r, DKL_Get(args, "id"))
         return true
     end if
-    rec = DKV_FindById(r, DKL_Get(args, "id"))
+    targetPath = DKL_Get(args, "__target_path")
+    if DKL_IsString(targetPath)
+        rec = r.nodes[targetPath]
+    else
+        rec = DKV_FindById(r, DKL_Get(args, "id", DKL_Get(args, "element_id")))
+    end if
     if rec = invalid then return false
     animated = DKL_BoolField(args, "animated", true)
     if name = "focus_element"

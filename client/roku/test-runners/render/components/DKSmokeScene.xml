@@ -3,6 +3,24 @@
     <interface>
         <field id="done" type="boolean" value="false" />
     </interface>
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKNumber.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKMath.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/util/DKJson.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEParser.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEEval.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncs.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEUtils.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncStd.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEDecimalFormat.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncMath.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncColorTrig.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncStrings.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncCollections.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/expr/DKEFuncDatetime.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKTemplates.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKRuntime.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKActions.bs" />
+    <script type="text/brightscript" uri="pkg:/source/divkit/runtime/DKTime.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLCommon.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLContext.bs" />
     <script type="text/brightscript" uri="pkg:/source/divkit/layout/DKLFocus.bs" />

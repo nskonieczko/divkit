@@ -12,6 +12,8 @@ sub init()
         DKS_RunOne(name, host)
     end for
     DKS_ComponentCheck()
+    DKS_ViewCheck()
+    DKS_SampleCheck()
     print "DKTEST|DONE|" + index.Count().ToStr()
     m.top.done = true
 end sub
@@ -24,11 +26,10 @@ sub DKS_RunOne(name as string, host as object)
     reason = ""
     info = {}
     try
-        data = ParseJson(ReadAsciiFile("pkg:/smoke/cards/" + name))
-        div = invalid
-        if data <> invalid and data.card <> invalid and type(data.card.states) = "roArray" and data.card.states.Count() > 0
-            div = data.card.states[0].div
-        end if
+        data = DK_JsonParse(ReadAsciiFile("pkg:/smoke/cards/" + name))
+        card = DKR_CreateCard(data, { viewAction: sub(action as object, path as string)
+            end sub })
+        div = card.resolve()
         if type(div) <> "roAssociativeArray"
             reason = "no root div"
         else
@@ -46,6 +47,7 @@ sub DKS_RunOne(name as string, host as object)
             reason = DKS_Check(r)
             info = DKV_Stats(r)
             DKV_Destroy(r)
+            card.destroy()
             m.top.removeChild(container)
             m.dkv = invalid
         end if
@@ -62,6 +64,51 @@ sub DKS_RunOne(name as string, host as object)
     else
         print "DKTEST|FAIL|" + name + "|" + reason
     end if
+end sub
+
+sub DKS_SampleCheck()
+    reason = ""
+    try
+        scene = CreateObject("roSGNode", "MainScene")
+        view = scene.findNode("divkit")
+        stats = view.callFunc("getStats")
+        if stats = invalid or stats.records <= 0 then reason = "default sample did not render"
+        view.callFunc("dispose")
+    catch e
+        reason = "crash: " + DKS_OneLine(e.message)
+    end try
+    if reason = "" then print "DKTEST|PASS|sample" else print "DKTEST|FAIL|sample|" + reason
+end sub
+
+sub DKS_ViewCheck()
+    reason = ""
+    try
+        node = CreateObject("roSGNode", "DivKitView")
+        node.options = { animations: false, loadImages: false, disableMedia: true }
+        m.top.appendChild(node)
+        node.json = `{"templates":{"title":{"type":"text","$text":"caption"}},"card":{"log_id":"view","variables":[{"name":"caption","type":"string","value":"before"}],"states":[{"state_id":0,"div":{"type":"container","id":"root","items":[{"type":"title","caption":"@{caption}"}]}}]}}`
+        st = node.callFunc("getStats")
+        if st = invalid or st.records <> 2 then reason = "unexpected view stats " + FormatJson(st)
+        node.callFunc("execAction", { typed: { type: "set_variable", variable_name: "caption", value: { type: "string", value: "after" } } })
+        value = node.callFunc("getVariableValue", { name: "caption" })
+        if reason = "" and (value = invalid or value.v <> "after") then reason = "variable action failed"
+        if reason = "" and node.callFunc("getErrors").Count() <> 0 then reason = "runtime errors " + FormatJson(node.callFunc("getErrors"))
+        patched = node.callFunc("applyPatch", { changes: [{ id: "root", items: [{ type: "separator" }] }] })
+        if reason = "" and not patched then reason = "patch failed"
+        node.json = `{"card":{"log_id":"scoped_input","states":[{"state_id":0,"div":{"type":"switch","is_on_variable":"flag","variables":[{"name":"flag","type":"boolean","value":false}]}}]}}`
+        node.callFunc("handleKey", { key: "OK", press: true })
+        node.callFunc("handleKey", { key: "OK", press: false })
+        flag = node.callFunc("getVariableValue", { name: "flag", path: "0" })
+        if reason = "" and (flag = invalid or flag.v <> true) then reason = "scoped remote switch failed"
+        node.json = "invalid"
+        if reason = "" and node.error = invalid then reason = "missing invalid JSON error"
+        if reason = "" and node.callFunc("getStats").records <> 0 then reason = "invalid load left stale nodes"
+        node.callFunc("dispose")
+        m.top.removeChild(node)
+    catch e
+        reason = "crash: " + DKS_OneLine(e.message)
+    end try
+    if reason = "" then print "DKTEST|PASS|view" else print "DKTEST|FAIL|view|" + reason
 end sub
 
 function DKS_OneLine(s as dynamic) as string

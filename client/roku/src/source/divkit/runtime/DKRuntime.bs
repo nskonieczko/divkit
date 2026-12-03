@@ -9,10 +9,11 @@ function DKR_CreateCard(data as object, host = invalid as dynamic) as object
         getErrors: function() as object
             return m.errors
         end function,
-        advance: DKR_CardAdvance, applyPatch: DKR_CardPatch
+        advance: DKR_CardAdvance, applyPatch: DKR_CardPatch, destroy: DKR_CardDestroy
     }
     if DK_IsDict(host) and DK_IsDict(host.store) then c.store = host.store
     if not DK_IsDict(data.card) then throw DKE_Error("Missing card")
+    c.templates = DKR_Copy(data.templates)
     c.json = DKR_ResolveCardTemplates(data.card, data.templates)
     if not DK_IsArray(c.json.states) or c.json.states.Count() = 0 then throw DKE_Error("Missing card states")
     c.activeState = DK_JsonStringify(c.json.states[0].state_id)
@@ -22,6 +23,22 @@ function DKR_CreateCard(data as object, host = invalid as dynamic) as object
     DKR_CheckTriggers(c, true)
     return c
 end function
+
+sub DKR_CardDestroy()
+    for each path in m.scopes.Keys()
+        scope = m.scopes[path]
+        scope.card = invalid
+        scope.parent = invalid
+    end for
+    m.scopes.Clear()
+    m.ids.Clear()
+    m.timers.Clear()
+    m.animators.Clear()
+    m.running.Clear()
+    m.root = invalid
+    m.tree = invalid
+    m.host = invalid
+end sub
 
 function DKR_Array(v as dynamic) as object
     if DK_IsArray(v) then return v
@@ -291,17 +308,21 @@ function DKR_Evaluate(c as object, value as dynamic, scope as object) as dynamic
     return value
 end function
 
-function DKR_EvaluateObject(c as object, value as dynamic, scope as object) as dynamic
+function DKR_EvaluateObject(c as object, value as dynamic, scope as object, deferActions = false as boolean) as dynamic
     if DK_IsDict(value)
         out = DK_Dict()
         for each k in value
-            out[k] = DKR_EvaluateObject(c, value[k], scope)
+            if deferActions and (k = "actions" or Right(k, 8) = "_actions")
+                out[k] = value[k]
+            else
+                out[k] = DKR_EvaluateObject(c, value[k], scope, deferActions)
+            end if
         end for
         return out
     else if DK_IsArray(value)
         out = []
         for each it in value
-            out.Push(DKR_EvaluateObject(c, it, scope))
+            out.Push(DKR_EvaluateObject(c, it, scope, deferActions))
         end for
         return out
     end if
@@ -311,6 +332,7 @@ end function
 sub DKR_BuildActive(c as object)
     c.ids = DK_Dict()
     for each key in c.scopes.Keys()
+        c.scopes[key].wasActive = c.scopes[key].active
         c.scopes[key].active = false
     end for
     c.root.active = true
@@ -334,6 +356,12 @@ function DKR_BuildDiv(c as object, div as dynamic, parent as object, path as str
     if s = invalid then s = DKR_NewScope(c, div, parent, path)
     s.json = div
     s.parent = parent
+    if s.wasActive = false
+        for each trigger in s.triggers
+            trigger.last = false
+            trigger.signature = ""
+        end for
+    end if
     if DK_IsString(div.id)
         resolvedId = DKR_Evaluate(c, div.id, s)
         list = c.ids[resolvedId]
@@ -354,6 +382,7 @@ function DKR_BuildDiv(c as object, div as dynamic, parent as object, path as str
                 wrapper = DKR_TemplatesShallowCopy(item)
                 wrapper.div = DKR_BuildDiv(c, item.div, s, p)
                 activeTab = c.states[path + "/tab"]
+                if activeTab = invalid then activeTab = DKR_Evaluate(c, div.selected_tab, s)
                 if activeTab = invalid then activeTab = 0
                 DKR_SetScopeActive(c, p, s.active and i = activeTab)
                 out.items.Push(wrapper)
@@ -393,7 +422,14 @@ function DKR_BuildDiv(c as object, div as dynamic, parent as object, path as str
                     if DKR_Truthy(selector)
                         prototypeDiv = DKR_TemplatesShallowCopy(prototype.div)
                         if prototype.id <> invalid then prototypeDiv.id = DKR_Evaluate(c, prototype.id, local)
-                        items.Push(DKR_BuildDiv(c, prototypeDiv, local, path + "/builder/" + index.ToStr()))
+                        itemId = index.ToStr()
+                        if DK_IsString(prototypeDiv.id) then itemId = prototypeDiv.id.EncodeUriComponent()
+                        itemPath = path + "/builder/" + itemId
+                        builderKey = DK_JsonStringify(datum)
+                        previous = c.scopes[itemPath]
+                        if previous <> invalid and previous.builderKey <> builderKey then DKR_DropScopes(c, itemPath)
+                        items.Push(DKR_BuildDiv(c, prototypeDiv, local, itemPath))
+                        c.scopes[itemPath].builderKey = builderKey
                         exit for
                     end if
                 end for
@@ -416,6 +452,23 @@ function DKR_BuildDiv(c as object, div as dynamic, parent as object, path as str
     end if
     return out
 end function
+
+sub DKR_DropScopes(c as object, prefix as string)
+    for each path in c.scopes.Keys()
+        if path = prefix or Left(path, Len(prefix) + 1) = prefix + "/"
+            scope = c.scopes[path]
+            scope.card = invalid
+            scope.parent = invalid
+            c.scopes.Delete(path)
+        end if
+    end for
+    for each id in c.timers.Keys()
+        if c.timers[id].scope.card = invalid then c.timers.Delete(id)
+    end for
+    for each id in c.running.Keys()
+        if c.running[id].scope.card = invalid then c.running.Delete(id)
+    end for
+end sub
 
 function DKR_CardResolve() as dynamic
     DKR_BuildActive(m)
@@ -443,9 +496,34 @@ function DKR_ResolveDiv(c as object, div as dynamic, parent as object) as dynami
             out[k] = items
         else if k = "__active_div"
             out[k] = DKR_ResolveDiv(c, div[k], s)
+        else if k = "focus" and DK_IsDict(div[k])
+            out[k] = DK_Dict()
+            for each key in div[k]
+                if key = "on_focus" or key = "on_blur"
+                    out[k][key] = div[k][key]
+                else
+                    out[k][key] = DKR_EvaluateObject(c, div[k][key], s)
+                end if
+            end for
+        else if k = "tooltips"
+            out[k] = []
+            for each tooltip in DKR_Array(div[k])
+                spec = DKR_TemplatesShallowCopy(tooltip)
+                for each key in tooltip
+                    if key <> "div" and Right(key, 8) <> "_actions" then spec[key] = DKR_EvaluateObject(c, tooltip[key], s)
+                end for
+                out[k].Push(spec)
+            end for
+        else if k = "extensions"
+            out[k] = []
+            for each extension in DKR_Array(div[k])
+                resolvedExtension = DKR_TemplatesShallowCopy(extension)
+                if extension.is_enabled <> invalid then resolvedExtension.is_enabled = DKR_Evaluate(c, extension.is_enabled, s)
+                out[k].Push(resolvedExtension)
+            end for
         else if k = "variables" or k = "functions" or k = "variable_triggers" or k = "states" or k = "item_builder"
             ' Declarations and inactive states must not be evaluated as display properties.
-        else if k = "actions" or k = "action" or k = "focus" or k = "tooltips" or k = "animators" or k = "timers" or Right(k, 8) = "_actions"
+        else if k = "actions" or k = "action" or k = "animators" or k = "timers" or Right(k, 8) = "_actions"
             out[k] = div[k]
         else
             out[k] = DKR_EvaluateObject(c, div[k], s)

@@ -57,6 +57,21 @@ namespace tests
             m.assertEqual(Int(second.group.translation[1]), 75)
         end function
 
+        @it("attaches extensions once and detaches removed bindings")
+        function _()
+            m.host.extensionEvents = []
+            m.host.onExtension = sub(kind as string, extension as object, node as object, div as object, path as string)
+                m.extensionEvents.Push(kind + ":" + extension.id)
+            end sub
+            tree = DKRT_Text("hello", invalid)
+            tree.extensions = [{ id: "test", params: { enabled: true } }]
+            DKV_Render(m.r, tree)
+            DKV_Render(m.r, tree)
+            m.assertEqual(m.host.extensionEvents, ["attach:test"])
+            DKV_Render(m.r, DKRT_Text("without", invalid))
+            m.assertEqual(m.host.extensionEvents, ["attach:test", "detach:test"])
+        end function
+
         '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
         @describe("focus and actions")
         '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -101,6 +116,17 @@ namespace tests
             m.assertEqual(m.r.focusPath, "0/1")
             DKV_ViewAction(m.r, "clear_focus")
             m.assertInvalid(m.r.focusPath)
+        end function
+
+        @it("uses the runtime-resolved target path for duplicate scoped ids")
+        function _()
+            a = DKRT_Text("a", "one")
+            b = DKRT_Text("b", "two")
+            a.id = "same"
+            b.id = "same"
+            DKV_Render(m.r, DKRT_Column([a, b]))
+            m.assertTrue(DKV_ViewAction(m.r, "focus_element", { element_id: "same", __target_path: "0/1" }))
+            m.assertEqual(m.r.focusPath, "0/1")
         end function
 
         '+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

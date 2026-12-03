@@ -13,7 +13,7 @@ sub DKR_TimerAction(c as object, a as object)
             DKR_Error(c, "The timer is paused")
             return
         end if
-        d = DKR_EvaluateObject(c, timer.definition, timer.scope)
+        d = DKR_EvaluateObject(c, timer.definition, timer.scope, true)
         if d.duration <> invalid
             if not DK_IsNumberType(d.duration) or d.duration < 0
                 DKR_Error(c, "Incorrect timer properties")
@@ -80,7 +80,7 @@ sub DKR_AnimatorAction(c as object, a as object, scope as object)
         end if
         return
     end if
-    d = DKR_EvaluateObject(c, animator.definition, animator.scope)
+    d = DKR_EvaluateObject(c, animator.definition, animator.scope, true)
     for each key in a
         if key <> "type" and key <> "animator_id" then d[key] = a[key]
     end for
@@ -114,7 +114,7 @@ sub DKR_CardAdvance(milliseconds as integer)
     for each id in m.timers.Keys()
         timer = m.timers[id]
         if timer.state = "running"
-            d = DKR_EvaluateObject(m, timer.definition, timer.scope)
+            d = DKR_EvaluateObject(m, timer.definition, timer.scope, true)
             timer.elapsed += milliseconds
             if DK_IsNumberType(d.duration) and timer.elapsed > d.duration then timer.elapsed = d.duration
             DKR_TimerValue(m, timer)

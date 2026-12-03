@@ -3,7 +3,7 @@
   "files": [
     "manifest",
     "source/**/*",
-    "components/**/*"
+    { "src": "components/divkit/render/DKV*.bs", "dest": "source/tests/render/dkv" }
   ],
   "stagingDir": "build/unit",
   "retainStagingDir": true,
@@ -13,6 +13,7 @@
   ],
   "rooibos": {
     "catchCrashes": true,
+    "failFast": false,
     "keepAppOpen": false,
     "reporters": [
       "console"

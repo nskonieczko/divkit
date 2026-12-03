@@ -76,12 +76,17 @@ host.onActions(actions as object, path as string, kind as string)
     ' actions are passed raw (as found in the resolved div) for execution-time evaluation.
 host.setVariable(name as string, value as dynamic)   ' slider, switch, input, select, video elapsed time
 host.getVariable(name as string) as dynamic          ' current values for slider / switch / input / select
+host.setScopedVariable(name as string, value as dynamic, path as string)
+host.getScopedVariable(name as string, path as string) as dynamic
+    ' Optional scoped variants take precedence over setVariable/getVariable.
 host.onViewEvent(name as string, path as string, data as dynamic)
     ' focus, scroll, gallery_item / pager_item / tabs_item, tab_selected, tooltip_shown,
     ' tooltip_hidden, dialog_open, dialog_close, image_loaded, image_failed, video_state
 host.createCustom(div as object, width, height) as object   ' roSGNode or invalid (renders `items`)
 host.updateCustom(node as object, div as object, width, height)
 host.resolveDiv(div as object, path as string) as object    ' resolves raw tooltip divs on show
+host.onExtension(kind as string, extension as object, node as object, div as object, path as string)
+    ' attach/detach lifecycle for enabled extensions; implementation belongs to the host.
 ```
 
 Without `setVariable` the renderer stores values in `r.variables` and re-renders itself.

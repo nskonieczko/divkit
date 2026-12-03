@@ -275,7 +275,7 @@ sub DKV_OnVideoPosition(event as object)
     ms = Int(event.getData() * 1000)
     if Abs(ms - rec.ext.lastElapsed) < 1000 then return
     rec.ext.lastElapsed = ms
-    DKV_SetVariable(r, name, ms)
+    DKV_SetVariable(r, name, ms, rec.path)
 end sub
 
 ' Preview image uri: absolute urls are used as is, Base64 / data urls are decoded into tmp:/.

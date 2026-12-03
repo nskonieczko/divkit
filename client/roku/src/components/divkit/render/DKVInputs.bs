@@ -16,7 +16,7 @@ end function
 
 function DKV_SliderValue(r as object, div as object, key as string, def as dynamic) as dynamic
     rg = DKV_SliderRange(div)
-    v = DKV_GetVariable(r, DKL_Get(div, key), def)
+    v = DKV_GetVariable(r, DKL_Get(div, key), def, DKL_StrField(div, "__path"))
     if not DKL_IsNumber(v) then v = def
     return DKL_Clamp(v, rg.lo, rg.hi)
 end function
@@ -155,7 +155,7 @@ function DKV_SliderKey(r as object, rec as object, key as string) as boolean
         rec.ext.pressing = true
         DKV_FireActions(r, DKL_Get(div, "press_start_actions"), rec.path, "slider_press_start")
     end if
-    DKV_SetVariable(r, DKL_Get(div, varKey), DKV_SliderNumber(nv))
+    DKV_SetVariable(r, DKL_Get(div, varKey), DKV_SliderNumber(nv), rec.path)
     DKV_UpdateSliderValue(r, rec)
     return true
 end function
@@ -186,7 +186,7 @@ sub DKV_UpdateSwitch(r as object, rec as object)
     ln = rec.layout
     layer = DKV_TypeLayer(rec)
     DKV_ClearGroup(layer)
-    isOn = DKL_Bool(DKV_GetVariable(r, DKL_Get(div, "is_on_variable"), false), false)
+    isOn = DKL_Bool(DKV_GetVariable(r, DKL_Get(div, "is_on_variable"), false, rec.path), false)
     enabled = DKL_BoolField(div, "is_enabled", true)
     pad = ln.paddings
     cw = ln.contentW
@@ -218,8 +218,8 @@ sub DKV_ToggleSwitch(r as object, rec as object)
     div = rec.div
     if not DKL_BoolField(div, "is_enabled", true) then return
     name = DKL_Get(div, "is_on_variable")
-    isOn = DKL_Bool(DKV_GetVariable(r, name, false), false)
-    DKV_SetVariable(r, name, not isOn)
+    isOn = DKL_Bool(DKV_GetVariable(r, name, false, rec.path), false)
+    DKV_SetVariable(r, name, not isOn, rec.path)
     DKV_UpdateSwitch(r, rec)
 end sub
 
@@ -245,11 +245,11 @@ sub DKV_UpdateInput(r as object, rec as object)
     style = DKL_TextStyle(DKV_UnitCtx(r), div, "hint_text")
     text = ""
     if rec.type = "select"
-        v = DKV_GetVariable(r, DKL_Get(div, "value_variable"))
+        v = DKV_GetVariable(r, DKL_Get(div, "value_variable"), invalid, rec.path)
         t = DKV_SelectOptionText(div, v)
         if t <> invalid then text = t
     else
-        v = DKV_GetVariable(r, DKL_Get(div, "text_variable"), "")
+        v = DKV_GetVariable(r, DKL_Get(div, "text_variable"), "", rec.path)
         if DKL_IsString(v) then text = v
         if DKL_StrField(div, "keyboard_type") = "password" then text = String(Len(text), "*")
     end if
@@ -315,7 +315,7 @@ sub DKV_OpenInputDialog(r as object, rec as object)
         if dlg = invalid then return
         dlg.title = DKL_StrField(div, "hint_text", "")
         dlg.buttons = ["OK", "Cancel"]
-        cur = DKV_GetVariable(r, DKL_Get(div, "text_variable"), "")
+        cur = DKV_GetVariable(r, DKL_Get(div, "text_variable"), "", rec.path)
         if not DKL_IsString(cur) then cur = ""
         kt = DKL_StrField(div, "keyboard_type", "multi_line_text")
         if dlg.hasField("text") then dlg.text = cur
@@ -370,9 +370,9 @@ sub DKV_OnDialogButton(event as object)
         div = rec.div
         if rec.type = "select"
             opts = DKL_Arr(DKL_Get(div, "options"))
-            if idx >= 0 and idx < opts.Count() then DKV_SetVariable(r, DKL_Get(div, "value_variable"), DKL_Get(opts[idx], "value"))
+            if idx >= 0 and idx < opts.Count() then DKV_SetVariable(r, DKL_Get(div, "value_variable"), DKL_Get(opts[idx], "value"), rec.path)
         else if idx = 0
-            DKV_SetVariable(r, DKL_Get(div, "text_variable"), DKV_DialogText(dlg))
+            DKV_SetVariable(r, DKL_Get(div, "text_variable"), DKV_DialogText(dlg), rec.path)
             DKV_FireActions(r, DKL_Get(div, "enter_key_actions"), rec.path, "enter")
         end if
     end if

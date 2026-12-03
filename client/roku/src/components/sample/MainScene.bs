@@ -1,7 +1,14 @@
 sub init()
     m.divkit = m.top.findNode("divkit")
     m.divkit.observeField("action", "onDivAction")
-    loadSample("pkg:/pkg_samples/hello_world.json")
+    m.divkit.observeField("error", "onDivError")
+    m.samples = [
+        "container/vertical.json", "container/horizontal.json", "gallery/gallery.json",
+        "state/button.json", "tabs/tabs.json", "input/text_input.json",
+        "slider/slider_customization.json", "pager/pager_with_indicator.json"
+    ]
+    m.sampleIndex = 0
+    loadSample("pkg:/pkg_samples/" + m.samples[0])
     m.divkit.setFocus(true)
 end sub
 
@@ -16,7 +23,22 @@ sub loadSample(path as string)
         return
     end if
     m.divkit.json = text
+    m.top.findNode("sampleTitle").text = path + "   |   Options (*) = next sample"
 end sub
+
+sub onDivError(event as object)
+    ? "[DivKit sample] error: "; FormatJson(event.getData())
+end sub
+
+function onKeyEvent(key as string, press as boolean) as boolean
+    if key = "options" and press
+        m.sampleIndex = (m.sampleIndex + 1) mod m.samples.Count()
+        loadSample("pkg:/pkg_samples/" + m.samples[m.sampleIndex])
+        m.divkit.setFocus(true)
+        return true
+    end if
+    return false
+end function
 
 sub onDivAction(event as object)
     ? "[DivKit sample] action: "; FormatJson(event.getData())

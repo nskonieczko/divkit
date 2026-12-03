@@ -2,9 +2,10 @@
   "rootDir": "../../src",
   "files": [
     "manifest",
-    "source/divkit/DKVersion.bs",
-    "source/divkit/layout/**/*",
-    "components/divkit/render/**/*",
+    "source/divkit/**/*",
+    "components/divkit/**/*",
+    "components/sample/**/*",
+    { "src": "../../../test_data/samples/**/*.json", "dest": "pkg_samples" },
     { "src": "../test-runners/render/source/**/*", "dest": "source" },
     { "src": "../test-runners/render/components/**/*", "dest": "components/smoke" }
   ],

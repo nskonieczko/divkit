@@ -8,7 +8,10 @@
     "build": "bsc --project bsconfig.json",
     "lint": "bslint --project bsconfig.json",
     "test:unit": "node scripts/run-unit-tests.js",
-    "test:shared": "node scripts/run-shared-tests.js",
+    "test:expressions": "node scripts/run-expression-tests.js",
+    "test:integration": "node scripts/run-integration-tests.js",
+    "test:render": "node scripts/run-render-tests.js",
+    "test:shared": "npm run test:expressions && npm run test:integration && npm run test:render",
     "test": "npm run lint && npm run test:unit && npm run test:shared"
   },
   "devDependencies": {

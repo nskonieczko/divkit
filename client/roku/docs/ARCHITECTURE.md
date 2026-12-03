@@ -76,6 +76,11 @@ triggers / timers / animators, and returns a card object that can
 * `handleActions(actions, sourcePath)` / `handleAction(action, sourcePath)` for every
   `div-action-typed-*` kind and the `div-action://` URL schemes.
 * `setVariable(name, value)`, `getVariable(name)`, `getErrors()`.
+* `advance(milliseconds)` advances timers, animators and stored-value expiration; the
+  component supplies measured elapsed time from a SceneGraph Timer.
+* `applyPatch(patch)` replaces each identified div with the supplied sibling list;
+  transactional mode rolls back the entire patch on an invalid target/replacement.
+* `destroy()` releases scopes and stops runtime activity when a card is replaced.
 * Notify the host via `host.invalidate()` when the resolved tree changes, and forward
   view-level actions (focus, scroll, video, tooltip, animator, state transitions) through
   `host.viewAction(action, path)`.

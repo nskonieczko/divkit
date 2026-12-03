@@ -5,6 +5,7 @@
     </interface>
     <script type="text/brightscript" uri="MainScene.bs" />
     <children>
-        <DivKitView id="divkit" width="1920" height="1080" />
+        <Label id="sampleTitle" translation="[30, 12]" width="1860" height="40" font="font:SmallSystemFont" />
+        <DivKitView id="divkit" translation="[30, 66]" width="1860" height="984" />
     </children>
 </component>

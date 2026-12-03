@@ -2,7 +2,7 @@
 // Headless render smoke test: renders every self-contained card of test_data/snapshot_test_data
 // and test_data/samples with the Roku renderer in brs-node (no crash, sane bounds, node reuse,
 // D-pad navigation) and compares failures with tests/render_known_failures.json.
-// Cards that need the runtime (templates, `@{` expressions) are skipped until integration.
+// Templates and expressions are resolved by the real card runtime before rendering.
 // Usage: node scripts/run-render-tests.js [--verbose] [--filter <substring>] [--update-known]
 const fs = require('fs');
 const path = require('path');
@@ -35,12 +35,6 @@ function walk(dir, out) {
 function skipReason(text, json) {
     if (!json || !json.card || !Array.isArray(json.card.states) || !json.card.states.length) {
         return 'no card states';
-    }
-    if (json.templates && Object.keys(json.templates).length) {
-        return 'templates';
-    }
-    if (text.includes('@{')) {
-        return 'expressions';
     }
     return null;
 }
@@ -79,11 +73,21 @@ cards.forEach((card, i) => {
     names.set(name, card.id);
     fs.writeFileSync(path.join(cardsDir, name), card.text);
 });
-fs.writeFileSync(path.join(STAGING, 'smoke', 'index.json'), JSON.stringify([...names.keys()]));
-
 const zip = STAGING + '.zip';
-zipDir(STAGING, zip);
-const { status, out } = runBrs(zip);
+let status = 0;
+let out = '';
+const allNames = [...names.keys()];
+// Each simulation has its own SceneGraph heap; bound it independently of corpus size.
+for (let offset = 0; offset < allNames.length; offset += 80) {
+    fs.writeFileSync(path.join(STAGING, 'smoke', 'index.json'), JSON.stringify(allNames.slice(offset, offset + 80)));
+    zipDir(STAGING, zip);
+    const batch = runBrs(zip);
+    out += batch.out;
+    if (batch.status !== 0 || !batch.out.includes('DKTEST|DONE')) {
+        status = batch.status || 1;
+        break;
+    }
+}
 
 const results = new Map();
 const infos = new Map();
@@ -95,10 +99,11 @@ for (const line of out.split(/\r?\n/)) {
     }
     const parts = line.slice(at).split('|');
     if (parts[1] === 'DONE') {
-        done = true;
+        done = status === 0;
         continue;
     }
-    const id = parts[2] === "component" ? "DKRenderer component" : names.get(parts[2]);
+    const componentIds = { component: "DKRenderer component", view: "DivKitView component", sample: "MainScene sample" };
+    const id = componentIds[parts[2]] || names.get(parts[2]);
     if (!id) {
         continue;
     }
@@ -108,6 +113,8 @@ for (const line of out.split(/\r?\n/)) {
 
 // Cards that never reported crashed the whole channel.
 if (!results.has("DKRenderer component")) { results.set("DKRenderer component", done ? "no result" : "channel crashed"); }
+if (!results.has("DivKitView component")) { results.set("DivKitView component", done ? "no result" : "channel crashed"); }
+if (!results.has("MainScene sample")) { results.set("MainScene sample", done ? "no result" : "channel crashed"); }
 for (const id of names.values()) {
     if (!results.has(id)) {
         results.set(id, done ? 'no result' : 'channel crashed before this card');

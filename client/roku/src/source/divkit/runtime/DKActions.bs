@@ -50,7 +50,7 @@ sub DKR_Action(c as object, raw as object, source as object)
     if raw.is_enabled <> invalid
         if not DKR_Truthy(DKR_Evaluate(c, raw.is_enabled, source)) then return
     end if
-    a = DKR_EvaluateObject(c, raw, source)
+    a = DKR_EvaluateObject(c, raw, source, true)
     scope = source
     fromUrl = false
     if DK_IsDict(a.typed)
@@ -63,6 +63,7 @@ sub DKR_Action(c as object, raw as object, source as object)
         return
     end if
     kind = typed.type
+    if a.payload <> invalid then typed.payload = a.payload
     viewKind = kind = "scroll_to" or kind = "scroll_by" or kind = "video" or kind = "focus_element" or kind = "set_cursor_position" or kind = "submit" or kind = "show_tooltip" or kind = "hide_tooltip" or kind = "animator_start" or kind = "animator_stop" or kind = "extension_action" or kind = "clear_focus"
     scoped = false
     if DK_IsString(a.scope_id)
@@ -92,6 +93,7 @@ sub DKR_Action(c as object, raw as object, source as object)
         id = typed.id
         if kind = "focus_element" then id = typed.element_id
         if kind = "submit" then id = typed.container_id
+        if kind = "extension_action" then id = typed.div_id
         if kind = "animator_start" or kind = "animator_stop"
             id = typed.animator_id
             label = "Animator"
@@ -101,6 +103,7 @@ sub DKR_Action(c as object, raw as object, source as object)
         if DK_IsString(id) and kind <> "hide_tooltip"
             target = DKR_FindTarget(c, scope, id, label, scoped)
             if target = invalid then return
+            typed["__target_path"] = target.path
             if label = "Animator" then scope = target
         end if
     end if
@@ -176,7 +179,7 @@ function DKR_FindTarget(c as object, scope as object, id as string, label as str
                 definitions = s.json.animators
                 if label = "Tooltip" then definitions = s.json.tooltips
                 for each definition in DKR_Array(definitions)
-                    if definition.id = id then targets.Push(s)
+                    if DKR_Evaluate(c, definition.id, s) = id then targets.Push(s)
                 end for
             end if
         end if
@@ -203,6 +206,12 @@ sub DKR_SetState(c as object, id as dynamic)
         return
     end if
     parts = id.Split("/")
+    if (parts.Count() - 1) mod 2 <> 0
+        DKR_Error(c, "Incorrect state id")
+        return
+    end if
+    oldState = c.activeState
+    oldNested = DKR_Copy(c.states)
     found = false
     for each state in c.json.states
         if DKR_IdString(state.state_id) = parts[0]
@@ -214,19 +223,34 @@ sub DKR_SetState(c as object, id as dynamic)
         DKR_Error(c, "Cannot find state")
         return
     end if
+    DKR_BuildActive(c)
     i = 1
     while i + 1 < parts.Count()
         targets = c.ids[parts[i]]
         if targets = invalid
+            c.activeState = oldState
+            c.states = oldNested
+            DKR_BuildActive(c)
             DKR_Error(c, "Cannot find state")
             return
         end if
         for each target in targets
+            valid = false
+            for each state in DKR_Array(target.json.states)
+                if state.state_id = parts[i + 1] then valid = true
+            end for
+            if not valid
+                c.activeState = oldState
+                c.states = oldNested
+                DKR_BuildActive(c)
+                DKR_Error(c, "Cannot find state")
+                return
+            end if
             c.states[target.path] = parts[i + 1]
         end for
+        DKR_BuildActive(c)
         i += 2
     end while
-    DKR_BuildActive(c)
     DKR_CheckTriggers(c, true)
     c.revision++
     if DK_IsDict(c.host) and c.host.invalidate <> invalid then c.host.invalidate()
@@ -356,21 +380,26 @@ sub DKR_Mutate(c as object, scope as object, a as object)
 end sub
 
 function DKR_CardPatch(patch as object) as boolean
+    templates = DKR_Copy(m.templates)
+    if not DK_IsDict(templates) then templates = DK_Dict()
+    if DK_IsDict(patch.templates) then templates.Append(patch.templates)
+    if DK_IsDict(patch.patch) then patch = patch.patch
     changes = DKR_Array(patch.changes)
     candidate = DKR_Copy(m.json)
     valid = true
     for each change in changes
         count = DKR_PatchWalk(candidate, change)
-        if count = 0
+        if count <= 0
             valid = false
-            DKR_Error(m, "Patch target not found: " + DKR_IdString(change.id))
+            DKR_Error(m, "Patch target not found or invalid replacement: " + DKR_IdString(change.id))
         end if
     end for
     if not valid and patch.mode = "transactional"
         DKR_Actions(m, patch.on_failed_actions, m.root)
         return false
     end if
-    m.json = DKR_ResolveCardTemplates(candidate, invalid)
+    m.templates = templates
+    m.json = DKR_ResolveCardTemplates(candidate, templates)
     DKR_BuildActive(m)
     m.revision++
     DKR_Actions(m, patch.on_applied_actions, m.root)
@@ -381,17 +410,36 @@ end function
 function DKR_PatchWalk(value as dynamic, change as object) as integer
     count = 0
     if DK_IsDict(value)
-        if value.id = change.id
-            value.items = DKR_Copy(change.items)
-            return 1
-        end if
         for each k in value
-            count += DKR_PatchWalk(value[k], change)
+            child = value[k]
+            if DK_IsDict(child) and child.id = change.id
+                replacements = DKR_Array(change.items)
+                if replacements.Count() <> 1 then return -1
+                value[k] = DKR_Copy(replacements[0])
+                count++
+            else
+                childCount = DKR_PatchWalk(child, change)
+                if childCount < 0 then return childCount
+                count += childCount
+            end if
         end for
     else if DK_IsArray(value)
+        nextItems = []
         for each item in value
-            count += DKR_PatchWalk(item, change)
+            if DK_IsDict(item) and item.id = change.id
+                for each replacement in DKR_Array(change.items)
+                    nextItems.Push(DKR_Copy(replacement))
+                end for
+                count++
+            else
+                childCount = DKR_PatchWalk(item, change)
+                if childCount < 0 then return childCount
+                count += childCount
+                nextItems.Push(item)
+            end if
         end for
+        value.Clear()
+        value.Append(nextItems)
     end if
     return count
 end function
