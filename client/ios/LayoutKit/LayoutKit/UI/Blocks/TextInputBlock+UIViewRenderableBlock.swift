@@ -67,7 +67,9 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
 
   private let multiLineInput = PatchedUITextView()
   private let singleLineInput = PatchedUITextField()
-  #if !os(tvOS)
+  #if os(tvOS)
+  private weak var selectionAlert: UIAlertController?
+  #else
   private let selectionView = UIPickerView()
   #endif
   private let hintView = UILabel()
@@ -211,7 +213,8 @@ private final class TextInputBlockView: BlockView, VisibleBoundsTrackingLeaf {
     case let .selection(items):
       selectionItems = items
       #if os(tvOS)
-      // tvOS has no `UIPickerView`; selection inputs fall back to plain keyboard entry.
+      // tvOS has no `UIPickerView`; options are presented in an action sheet instead,
+      // see `presentSelection()`.
       multiLineInput.inputView = nil
       #else
       multiLineInput.tintColor = multiLineInput.backgroundColor
@@ -870,6 +873,16 @@ extension TextInputBlockView: UITextViewDelegate {
 }
 
 extension TextInputBlockView: UITextFieldDelegate {
+  #if os(tvOS)
+  func textFieldShouldBeginEditing(_: UITextField) -> Bool {
+    guard selectionItems == nil else {
+      presentSelection()
+      return false
+    }
+    return true
+  }
+  #endif
+
   func textFieldDidBeginEditing(_ textField: UITextField) {
     inputViewDidBeginEditing(textField)
   }
@@ -981,7 +994,56 @@ extension UIView {
   }
 }
 
-#if !os(tvOS)
+#if os(tvOS)
+/// Selection inputs (`div-select`, `div-input` with selection) on tvOS.
+protocol SelectionInputPresenting: UIView {
+  func presentSelection()
+  func selectItem(at index: Int)
+}
+
+extension TextInputBlockView: SelectionInputPresenting {
+  func presentSelection() {
+    guard selectionAlert == nil,
+          let selectionItems, !selectionItems.isEmpty,
+          let presenter = window?.rootViewController?.topmostPresentedViewController else {
+      return
+    }
+    let title = hintView.attributedText?.string
+    let alert = UIAlertController(
+      title: title?.isEmpty == false ? title : nil,
+      message: nil,
+      preferredStyle: .actionSheet
+    )
+    for (index, item) in selectionItems.enumerated() {
+      let action = UIAlertAction(title: item.text, style: .default) { [weak self] _ in
+        self?.selectItem(at: index)
+      }
+      alert.addAction(action)
+      if item.value == textValue.value {
+        alert.preferredAction = action
+      }
+    }
+    alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+      self?.onBlur()
+    })
+    selectionAlert = alert
+    onFocus()
+    presenter.present(alert, animated: true)
+  }
+
+  func selectItem(at index: Int) {
+    guard let selectionItems, selectionItems.indices.contains(index) else { return }
+    textValue.value = selectionItems[index].value
+    onBlur()
+  }
+}
+
+extension UIViewController {
+  fileprivate var topmostPresentedViewController: UIViewController {
+    presentedViewController?.topmostPresentedViewController ?? self
+  }
+}
+#else
 extension TextInputBlockView: UIPickerViewDataSource {
   func numberOfComponents(in _: UIPickerView) -> Int {
     1
