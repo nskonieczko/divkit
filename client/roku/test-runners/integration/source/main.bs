@@ -1,0 +1,98 @@
+sub main()
+    DKE_SetTimeZoneOffset(0)
+    DKT_IntegrationDirectory("pkg:/tests", "")
+    print "DKINT|DONE"
+end sub
+
+sub DKT_IntegrationDirectory(dir as string, prefix as string)
+    fs = CreateObject("roFileSystem")
+    files = []
+    for each name in fs.GetDirectoryListing(dir)
+        files.Push(name)
+    end for
+    files.Sort()
+    for each name in files
+        filename = dir + "/" + name
+        if fs.Stat(filename).type = "directory"
+            DKT_IntegrationDirectory(filename, prefix + name + "/")
+        else if Right(name, 5) = ".json"
+            data = DK_JsonParse(ReadAsciiFile(filename))
+            cases = data.cases
+            if DK_IsArray(data.steps) then cases = [data]
+            i = 0
+            for each item in DKR_Array(cases)
+                platforms = item.platforms
+                if platforms = invalid then platforms = ["web"]
+                web = false
+                for each platform in platforms
+                    if platform = "web" then web = true
+                end for
+                if web
+                    result = { file: prefix + name, index: i }
+                    try
+                        result.steps = DKT_IntegrationCase(data, item)
+                    catch e
+                        result.crash = DKE_ErrMessage(e)
+                    end try
+                    print "DKINT|" + DK_JsonStringify(result)
+                end if
+                i++
+            end for
+        end if
+    end for
+end sub
+
+function DKT_IntegrationCase(data as object, item as object) as object
+    json = DKR_Copy(data.div_data)
+    variables = DKR_Array(json.card.variables)
+    hasResult = false
+    for each v in variables
+        if v.name = "result" then hasResult = true
+    end for
+    if not hasResult
+        for each instruction in item.steps
+            if instruction.type = "verify_variable" and instruction.variable_name = "result"
+                t = instruction.value.type
+                v = ""
+                if t = "integer" or t = "number"
+                    v = 0
+                else if t = "boolean"
+                    v = false
+                else if t = "url"
+                    v = "https://example.com"
+                else if t = "color"
+                    v = "#000000"
+                else if t = "dict"
+                    v = DK_Dict()
+                else if t = "array" or t = "unordered_array"
+                    v = []
+                    t = "array"
+                end if
+                variables.Push({ name: "result", type: t, value: v })
+                exit for
+            end if
+        end for
+        json.card.variables = variables
+    end if
+    card = DKR_CreateCard(json, { viewAction: sub(a as object, path as string)
+        end sub })
+    unused = card.resolve()
+    results = []
+    expectedErrors = []
+    for each instruction in item.steps
+        if instruction.type = "div_action"
+            card.handleAction(instruction.action)
+        else if instruction.type = "verify_variable"
+            value = card.getVariable(instruction.variable_name)
+            results.Push({ kind: "variable", name: instruction.variable_name, actual: value, expected: instruction.value })
+        else if instruction.type = "verify_errors"
+            for each message in instruction.errors
+                expectedErrors.Push(message)
+            end for
+        else
+            throw DKE_Error("Unsupported integration step: " + instruction.type)
+        end if
+    end for
+    results.Push({ kind: "errors", actual: DKR_Copy(card.getErrors()), expected: expectedErrors })
+    return results
+end function

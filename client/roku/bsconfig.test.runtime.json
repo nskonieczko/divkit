@@ -4,6 +4,8 @@
     "manifest",
     "source/main.bs",
     "source/divkit/DKVersion.bs",
+    "source/divkit/util/**/*",
+    "source/divkit/expr/**/*",
     "source/divkit/runtime/**/*",
     "source/tests/runtime/**/*"
   ],

@@ -1,0 +1,14 @@
+{
+  "rootDir": ".",
+  "files": [
+    "manifest",
+    "source/**/*",
+    { "src": "../../src/source/divkit/util/**/*", "dest": "source/divkit/util" },
+    { "src": "../../src/source/divkit/expr/**/*", "dest": "source/divkit/expr" },
+    { "src": "../../src/source/divkit/runtime/**/*", "dest": "source/divkit/runtime" },
+    { "src": "../../../../test_data/integration_test_data/**/*.json", "dest": "tests" }
+  ],
+  "stagingDir": "../../build/integration-shared",
+  "retainStagingDir": true,
+  "createPackage": false
+}

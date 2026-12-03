@@ -1,0 +1,397 @@
+sub DKR_CardActions(actions as dynamic, path = "" as string)
+    DKR_Actions(m, actions, DKR_Scope(m, path))
+end sub
+
+sub DKR_CardAction(action as object, path = "" as string)
+    DKR_Actions(m, [action], DKR_Scope(m, path))
+end sub
+
+sub DKR_Actions(c as object, actions as dynamic, scope as object)
+    if c.actionDepth >= 100
+        DKR_Error(c, "Action recursion limit")
+        return
+    end if
+    c.actionDepth++
+    for each action in DKR_Array(actions)
+        try
+            DKR_Action(c, action, scope)
+        catch e
+            DKR_Error(c, DKE_ErrMessage(e))
+        end try
+    end for
+    c.actionDepth--
+end sub
+
+function DKR_UrlAction(url as string) as object
+    result = DK_Dict()
+    rest = Mid(url, 14)
+    q = rest.Instr("?")
+    if q < 0
+        result.type = rest
+        return result
+    end if
+    result.type = Left(rest, q)
+    for each pair in Mid(rest, q + 2).Split("&")
+        eq = pair.Instr("=")
+        if eq >= 0
+            key = DKR_DecodeUrl(Left(pair, eq))
+            if key = "type" then key = "value_type"
+            result[key] = DKR_DecodeUrl(Mid(pair, eq + 2))
+        end if
+    end for
+    return result
+end function
+
+function DKR_DecodeUrl(text as string) as string
+    return DKE_FnDecodeUri(invalid, [DKE_Str(text.Replace("+", " "))]).v
+end function
+
+sub DKR_Action(c as object, raw as object, source as object)
+    if raw.is_enabled <> invalid
+        if not DKR_Truthy(DKR_Evaluate(c, raw.is_enabled, source)) then return
+    end if
+    a = DKR_EvaluateObject(c, raw, source)
+    scope = source
+    fromUrl = false
+    if DK_IsDict(a.typed)
+        typed = a.typed
+    else if DK_IsString(a.url) and Left(a.url, 13) = "div-action://"
+        typed = DKR_UrlAction(a.url)
+        fromUrl = true
+    else
+        DKR_Forward(c, a, source.path)
+        return
+    end if
+    kind = typed.type
+    viewKind = kind = "scroll_to" or kind = "scroll_by" or kind = "video" or kind = "focus_element" or kind = "set_cursor_position" or kind = "submit" or kind = "show_tooltip" or kind = "hide_tooltip" or kind = "animator_start" or kind = "animator_stop" or kind = "extension_action" or kind = "clear_focus"
+    scoped = false
+    if DK_IsString(a.scope_id)
+        targets = c.ids[a.scope_id]
+        if targets = invalid
+            if viewKind
+                DKR_Error(c, "Scope with id '" + a.scope_id + "' not found")
+                scope = c.root
+            else
+                DKR_Error(c, "The scope with the specified scope_id is missing")
+                return
+            end if
+        else if targets.Count() <> 1
+            if viewKind
+                DKR_Error(c, "Scope with id '" + a.scope_id + "' is ambiguous")
+            else
+                DKR_Error(c, "Ambiguous scope id. There are " + targets.Count().ToStr() + " divs with id '" + a.scope_id + "'")
+            end if
+            return
+        else
+            scope = targets[0]
+            scoped = true
+        end if
+    end if
+    if viewKind
+        label = "Element"
+        id = typed.id
+        if kind = "focus_element" then id = typed.element_id
+        if kind = "submit" then id = typed.container_id
+        if kind = "animator_start" or kind = "animator_stop"
+            id = typed.animator_id
+            label = "Animator"
+        else if kind = "show_tooltip" or kind = "hide_tooltip"
+            label = "Tooltip"
+        end if
+        if DK_IsString(id) and kind <> "hide_tooltip"
+            target = DKR_FindTarget(c, scope, id, label, scoped)
+            if target = invalid then return
+            if label = "Animator" then scope = target
+        end if
+    end if
+    if kind = "set_variable"
+        name = typed.variable_name
+        if fromUrl then name = typed.name
+        value = typed.value
+        explicitType = invalid
+        if not fromUrl
+            if not DK_IsDict(value)
+                DKR_Error(c, "Incorrect set_variable action")
+                return
+            end if
+            explicitType = value.type
+            value = value.value
+        end if
+        DKR_Set(c, scope, name, value, explicitType, fromUrl)
+    else if kind = "set_current_item"
+        targets = c.ids[typed.id]
+        if targets <> invalid and targets.Count() = 1 and targets[0].json.type = "tabs"
+            c.states[targets[0].path + "/tab"] = Int(Val(typed.item))
+            DKR_BuildActive(c)
+            DKR_CheckTriggers(c, true)
+        end if
+        DKR_Forward(c, typed, scope.path)
+    else if kind = "set_state"
+        DKR_SetState(c, typed.state_id)
+    else if kind = "set_stored_value"
+        name = typed.name
+        value = typed.value
+        lifetime = typed.lifetime
+        storageScope = typed.scope
+        if storageScope = invalid then storageScope = "global"
+        if storageScope <> "global" and storageScope <> "card" then storageScope = "global"
+        if fromUrl
+            value = { type: typed.value_type, value: typed.value }
+            if DK_IsString(lifetime) then lifetime = Val(lifetime)
+        end if
+        if not DK_IsString(name) or not DK_IsDict(value) or not DK_IsNumberType(lifetime)
+            DKR_Error(c, "Missing required params for set_stored_value")
+            return
+        end if
+        converted = DKR_Convert(value.type, value.value, fromUrl)
+        if converted.t = "error"
+            DKR_Error(c, converted.v)
+        else
+            c.store.values[storageScope + "/" + name] = { type: value.type, value: converted.v, expires: c.clock + lifetime * 1000 }
+        end if
+    else if kind = "dict_set_value" or kind = "array_insert_value" or kind = "array_set_value" or kind = "array_remove_value" or kind = "update_structure"
+        DKR_Mutate(c, scope, typed)
+    else if kind = "timer"
+        DKR_TimerAction(c, typed)
+    else if kind = "animator_start" or kind = "animator_stop"
+        DKR_AnimatorAction(c, typed, scope)
+    else if kind = "show_tooltip" or kind = "hide_tooltip" or kind = "scroll_to" or kind = "scroll_by" or kind = "focus_element" or kind = "clear_focus" or kind = "video" or kind = "set_cursor_position" or kind = "download" or kind = "submit" or kind = "copy_to_clipboard" or kind = "haptic" or kind = "extension_action" or kind = "custom"
+        DKR_Forward(c, typed, scope.path)
+    else if fromUrl
+        DKR_Forward(c, typed, scope.path)
+    else
+        DKR_Error(c, "Unsupported action: " + DKR_IdString(kind))
+    end if
+end sub
+
+function DKR_FindTarget(c as object, scope as object, id as string, label as string, scoped as boolean) as dynamic
+    targets = []
+    for each path in c.scopes.Keys()
+        s = c.scopes[path]
+        allowed = s.active and (not scoped or path = scope.path or Left(path, Len(scope.path) + 1) = scope.path + "/")
+        if allowed
+            if label = "Element"
+                if s.json.id = id then targets.Push(s)
+            else
+                definitions = s.json.animators
+                if label = "Tooltip" then definitions = s.json.tooltips
+                for each definition in DKR_Array(definitions)
+                    if definition.id = id then targets.Push(s)
+                end for
+            end if
+        end if
+    end for
+    if targets.Count() = 1 then return targets[0]
+    detail = "not found"
+    if targets.Count() > 1 then detail = "is ambiguous"
+    if scoped then detail += " in scope"
+    DKR_Error(c, label + " with id '" + id + "' " + detail)
+    return invalid
+end function
+
+sub DKR_Forward(c as object, action as object, path as string)
+    if DK_IsDict(c.host) and c.host.viewAction <> invalid
+        c.host.viewAction(action, path)
+    else
+        DKR_Error(c, "Action requires a host handler: " + DKR_IdString(action.type))
+    end if
+end sub
+
+sub DKR_SetState(c as object, id as dynamic)
+    if not DK_IsString(id)
+        DKR_Error(c, "Incorrect state id")
+        return
+    end if
+    parts = id.Split("/")
+    found = false
+    for each state in c.json.states
+        if DKR_IdString(state.state_id) = parts[0]
+            c.activeState = DK_JsonStringify(state.state_id)
+            found = true
+        end if
+    end for
+    if not found
+        DKR_Error(c, "Cannot find state")
+        return
+    end if
+    i = 1
+    while i + 1 < parts.Count()
+        targets = c.ids[parts[i]]
+        if targets = invalid
+            DKR_Error(c, "Cannot find state")
+            return
+        end if
+        for each target in targets
+            c.states[target.path] = parts[i + 1]
+        end for
+        i += 2
+    end while
+    DKR_BuildActive(c)
+    DKR_CheckTriggers(c, true)
+    c.revision++
+    if DK_IsDict(c.host) and c.host.invalidate <> invalid then c.host.invalidate()
+end sub
+
+sub DKR_Mutate(c as object, scope as object, a as object)
+    name = a.variable_name
+    if not DK_IsString(name)
+        DKR_Error(c, "Incorrect " + a.type + " action")
+        return
+    end if
+    s = DKR_FindVariable(scope, name)
+    if s = invalid
+        DKR_Error(c, "Cannot find variable")
+        return
+    end if
+    variable = s.getVariable(name)
+    value = invalid
+    if DK_IsDict(a.value)
+        if not DK_IsString(a.value.type)
+            DKR_Error(c, "Incorrect value type")
+            return
+        end if
+        converted = DKR_Convert(a.value.type, a.value.value, false)
+        if converted.t = "error"
+            DKR_Error(c, converted.v)
+            return
+        end if
+        value = converted.v
+    end if
+    obj = DKR_Copy(variable.v)
+    if a.type = "dict_set_value"
+        if not DK_IsString(a.key)
+            DKR_Error(c, "Incorrect dict_set_value action")
+            return
+        end if
+        if variable.t <> "dict"
+            DKR_Error(c, "Trying to set value into the non-dict")
+            return
+        end if
+        if a.value = invalid
+            obj.Delete(a.key)
+        else
+            obj[a.key] = value
+        end if
+    else if a.type = "update_structure"
+        if a.value = invalid
+            DKR_Error(c, "Missing value for an action")
+            return
+        end if
+        if not DK_IsString(a.path)
+            DKR_Error(c, "Incorrect update_structure action")
+            return
+        end if
+        if a.path = "" or Left(a.path, 1) = "/" or Right(a.path, 1) = "/"
+            DKR_Error(c, "Value '" + a.path + "' for key 'path' is not valid")
+            return
+        end if
+        if variable.t <> "array" and variable.t <> "dict"
+            DKR_Error(c, "Action requires array or dictionary variable")
+            return
+        end if
+        rx = CreateObject("roRegex", "/+", "")
+        parts = rx.ReplaceAll(a.path, "/").Split("/")
+        current = obj
+        for i = 0 to parts.Count() - 1
+            key = parts[i]
+            if not DK_IsDict(current) and not DK_IsArray(current)
+                detail = "a structure"
+                if current = invalid then detail = "found"
+                prefix = []
+                for j = 0 to i - 1
+                    prefix.Push(parts[j])
+                end for
+                DKR_Error(c, "Element with path '" + prefix.Join("/") + "' is not " + detail)
+                return
+            end if
+            if DK_IsArray(current)
+                nr = CreateObject("roRegex", "^-?[0-9]+$", "")
+                if not nr.IsMatch(key)
+                    DKR_Error(c, "Unable to use '" + key + "' as array index")
+                    return
+                end if
+                key = Int(Val(key))
+                if i = parts.Count() - 1 and (key < 0 or key > current.Count())
+                    DKR_Error(c, "Position '" + key.ToStr() + "' is out of array bounds")
+                    return
+                end if
+            end if
+            if i = parts.Count() - 1
+                current[key] = value
+            else
+                current = current[key]
+            end if
+        end for
+    else
+        if variable.t <> "array"
+            DKR_Error(c, "Trying to insert value into the non-array")
+            return
+        end if
+        index = a.index
+        if index = invalid and a.type = "array_insert_value" then index = obj.Count()
+        if not DK_IsNumberType(index) or (a.value = invalid and a.type <> "array_remove_value")
+            DKR_Error(c, "Incorrect " + a.type + " action")
+            return
+        end if
+        limit = obj.Count() - 1
+        if a.type = "array_insert_value" then limit++
+        if index < 0 or index > limit
+            DKR_Error(c, "Index out of bound for mutation " + a.type)
+            return
+        end if
+        index = Int(index)
+        if a.type = "array_insert_value"
+            obj.Push(invalid)
+            for i = obj.Count() - 1 to index + 1 step -1
+                obj[i] = obj[i - 1]
+            end for
+            obj[index] = value
+        else if a.type = "array_remove_value"
+            obj.Delete(index)
+        else
+            obj[index] = value
+        end if
+    end if
+    DKR_Set(c, s, name, obj, variable.t, false)
+end sub
+
+function DKR_CardPatch(patch as object) as boolean
+    changes = DKR_Array(patch.changes)
+    candidate = DKR_Copy(m.json)
+    valid = true
+    for each change in changes
+        count = DKR_PatchWalk(candidate, change)
+        if count = 0
+            valid = false
+            DKR_Error(m, "Patch target not found: " + DKR_IdString(change.id))
+        end if
+    end for
+    if not valid and patch.mode = "transactional"
+        DKR_Actions(m, patch.on_failed_actions, m.root)
+        return false
+    end if
+    m.json = DKR_ResolveCardTemplates(candidate, invalid)
+    DKR_BuildActive(m)
+    m.revision++
+    DKR_Actions(m, patch.on_applied_actions, m.root)
+    if DK_IsDict(m.host) and m.host.invalidate <> invalid then m.host.invalidate()
+    return valid
+end function
+
+function DKR_PatchWalk(value as dynamic, change as object) as integer
+    count = 0
+    if DK_IsDict(value)
+        if value.id = change.id
+            value.items = DKR_Copy(change.items)
+            return 1
+        end if
+        for each k in value
+            count += DKR_PatchWalk(value[k], change)
+        end for
+    else if DK_IsArray(value)
+        for each item in value
+            count += DKR_PatchWalk(item, change)
+        end for
+    end if
+    return count
+end function
